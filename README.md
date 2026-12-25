@@ -1,5 +1,7 @@
 # FylSync • Mac preview 0.7.0
 
+[Website](https://reggieofarrell.github.io/fylsync/) · [Privacy policy](https://reggieofarrell.github.io/fylsync/privacy.html) · [Terms of use](https://reggieofarrell.github.io/fylsync/terms.html)
+
 A native Mac app for manually comparing and syncing two copies of a project. Choose a local folder and either a second folder or a Google Drive folder. FylSync applies changes only when you approve them. FylSync has no background sync or schedule. **Use disposable copies while evaluating this build.** Earlier builds completed manual Google Drive handoff and Version Vault recovery tests on two Macs with separate accounts and synthetic files. Test a copy of your project before relying on a new pair.
 
 **First launch** — FylSync starts with an empty library. Connect Google Drive if needed, then add your folder pairs. The first comparison has no shared history. A file missing on one side can be proposed for copying even if someone previously deleted it. Review all proposed changes before syncing.
@@ -122,6 +124,8 @@ A pending record is written before the first change to either folder. A download
 One run is not an atomic transaction across all files. There is no automatic batch rollback. A process still writing through an open file handle, a simultaneous cloud edit, hardware failure, or loss of visibility in Drive can defeat checks. A local version vault does not protect against loss of the Mac. Keep an independent backup.
 
 ## Source and tests
+
+GitHub Pages publishes the website from the `docs/` folder on `main`. Keep the homepage, privacy policy and terms URLs in Google Auth Platform in sync with these pages.
 
 The included FylSync-Source.zip contains the entire adapted project, original upstream archive, licenses and tests. On a Mac with a current Xcode installation and command-line tools, extract it, enter the FylSync folder in Terminal and run the following commands. This build was checked with Apple Swift 6.2.4 in Swift 5 language mode and Apple Clang 17. No package downloads are needed.
 
