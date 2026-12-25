@@ -34,7 +34,7 @@ enum DriveSignIn {
 
 struct DriveReconnectRequired: LocalizedError {
     var errorDescription: String? {
-        "Google access expired or was revoked. Open Google Drive in the sidebar and choose Reconnect. Google’s testing mode limits Drive access to seven days."
+        "Google access expired or was revoked. Open Google Drive in the sidebar and choose Reconnect."
     }
 }
 

@@ -2,6 +2,11 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.7.2 — 2026-12-24 (build 12)
+
+- Removed the seven-day testing notice from Google sign-in. It appeared even for projects in production.
+- Kept reconnect instructions for expired or revoked access without assuming the Google Cloud project’s publishing status.
+
 ## 0.7.1 — 2026-12-24 (build 11)
 
 - Choose **Off**, **Protect destructive changes** or **Full history** for each folder pair. New pairs protect replaced and deleted files. Existing pairs retain full history and their previous limits.

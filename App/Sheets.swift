@@ -233,8 +233,6 @@ struct DriveSettings: View {
                     if let configured {
                         Button("Sign in with Google") { model.drive(.desktop(configured)) }
                             .buttonStyle(.borderedProminent).controlSize(.large)
-                        Text("In Google’s testing mode, access lasts seven days. Choose Reconnect to renew it.")
-                            .font(.callout).foregroundStyle(.secondary)
                         DisclosureGroup("Use your own Google Cloud project") { setupGuide.padding(.top, 8) }
                     } else {
                         setupGuide

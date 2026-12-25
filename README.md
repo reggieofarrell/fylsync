@@ -1,4 +1,4 @@
-# FylSync • Mac preview 0.7.1
+# FylSync • Mac preview 0.7.2
 
 [Website](https://reggieofarrell.github.io/fylsync/) · [Privacy policy](https://reggieofarrell.github.io/fylsync/privacy.html) · [Terms of use](https://reggieofarrell.github.io/fylsync/terms.html)
 

@@ -101,6 +101,9 @@ func checkGoogleSignIn() throws {
     }
     let expired = #"{"error":"invalid_grant","error_description":"provider-detail"}"#
     refused("expired or was revoked") { try decode(400,expired) }
+    let message = DriveReconnectRequired().localizedDescription
+    precondition(message.contains("Reconnect") && !message.localizedCaseInsensitiveContains("testing mode")
+                 && !message.localizedCaseInsensitiveContains("seven days"))
     refused("sign-in code") { try decode(400,expired,refreshing:false) }
     refused("desktop client") { try decode(401,#"{"error":"invalid_client"}"#) }
     refused("temporarily") { try decode(503,"provider-detail") }
