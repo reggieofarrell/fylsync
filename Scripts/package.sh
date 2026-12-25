@@ -2,17 +2,19 @@
 # Personal test build. No external signing, publishing or installation.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out="${BUILD_DIR:-$PWD/.build}"
+default="$PWD/.build"
+if [[ ${1:-} == --private-client ]]; then default="$default/private"; fi
+out="${BUILD_DIR:-$default}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
-BUILD_DIR="$out" Scripts/build.sh
+BUILD_DIR="$out" Scripts/build.sh "$@"
 "$out/FylSync.app/Contents/MacOS/FylSync" --self-test
 tmp="$(mktemp -d "$out/kit.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 kit="$tmp/kit"
 src="$tmp/FylSync"
 mkdir "$kit" "$src"
-rsync -a --exclude='.*' --exclude='Drive-roundtrip-*' --exclude='DriveTestRunner' --exclude='__pycache__' App Core Drive Engine Tests Scripts Resources COPYING NOTICE.md README.md CHANGELOG.md "$src/"
+rsync -a --exclude='.*' --exclude='*.[jJ][sS][oO][nN]' --exclude='*.p12' --exclude='*.keychain-db' --exclude='Drive-roundtrip-*' --exclude='DriveTestRunner' --exclude='__pycache__' App Core Drive Engine Tests Scripts Resources COPYING NOTICE.md README.md CHANGELOG.md "$src/"
 ( cd "$tmp" && COPYFILE_DISABLE=1 zip -q -r "$kit/FylSync-Source.zip" FylSync )
 ditto --norsrc "$out/FylSync.app" "$kit/FylSync.app"
 cp README.md "$kit/Read me.md"

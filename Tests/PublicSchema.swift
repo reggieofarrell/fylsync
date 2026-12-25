@@ -38,7 +38,8 @@ private typealias Object = [String:Any]
         for name in ["canAddChildren","canDownload","canListChildren","canModifyContent","canTrash","canRename","canMoveItemWithinDrive","canMoveChildrenWithinDrive"] {
             _ = try object(file,"capabilities/properties/" + name)
         }
-        for name in ["permissionId","rootFolderId"] { _ = try object(api,"schemas/About/properties/" + name) }
+        for name in ["permissionId","rootFolderId","user"] { _ = try object(api,"schemas/About/properties/" + name) }
+        for name in ["displayName","emailAddress","picture/properties/url"] { _ = try object(api,"schemas/User/properties/" + name) }
         for name in ["items","nextPageToken","incompleteSearch"] { _ = try object(api,"schemas/FileList/properties/" + name) }
         _ = try object(file,"labels/properties/trashed")
         print("PASS – Drive API v2 public schema over HTTPS, revision",api["revision"] as? String ?? "unknown")

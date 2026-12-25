@@ -241,6 +241,10 @@ private final class FakeBrowser: FolderBrowsing {
         restarted.refreshFolder()
         try await settle { restarted.checkingFolder }
         try check(restarted.driveTitle == "Studio" && restarted.folderWarning?.contains("Offline") == true && !restarted.canApply,"offline with previous name")
+        restarted.simulateFolders { _,_ in throw DriveReconnectRequired() }
+        restarted.refreshFolder()
+        try await settle { restarted.checkingFolder }
+        try check(restarted.connected && restarted.needsReconnect && !restarted.canApply,"expired sign-in retained for reconnect")
         restarted.simulateFolders { _,_ in throw FolderProblem.trashed }
         restarted.refreshFolder()
         try await settle { restarted.checkingFolder }
@@ -248,7 +252,7 @@ private final class FakeBrowser: FolderBrowsing {
         restarted.simulateFolders { _,_ in DriveChoice(id:"a",name:"Renamed") }
         restarted.select(a.id)
         try await settle { restarted.checkingFolder }
-        try check(restarted.driveTitle == "Renamed" && restarted.folderWarning == nil,"rename refresh")
+        try check(restarted.driveTitle == "Renamed" && restarted.folderWarning == nil && !restarted.needsReconnect,"rename refresh")
         restarted.simulateFolders { link,_ in
             let id = try DriveFolder(link).id
             if id == "a" { Thread.sleep(forTimeInterval:0.08) }

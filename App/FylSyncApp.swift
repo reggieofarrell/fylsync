@@ -199,8 +199,8 @@ private struct FylSyncWindow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Google Drive").font(.system(size: 13, weight: .medium))
                         HStack(spacing: 5) {
-                            Circle().fill(model.connected ? Color.pine : .secondary).frame(width: 6, height: 6)
-                            Text(model.connected ? "Connected" : "Set up").font(.caption).foregroundStyle(.secondary)
+                            Circle().fill(model.needsReconnect ? Color.ochre : model.connected ? Color.pine : .secondary).frame(width: 6, height: 6)
+                            Text(model.needsReconnect ? "Reconnect" : model.connected ? "Connected" : "Set up").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()

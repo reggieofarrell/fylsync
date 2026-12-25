@@ -52,6 +52,14 @@ struct LayoutTests {
             fileTotal:16_000_000, transferred:710_000_000, total:1_000_000_000, bytesPerSecond:3_900_000, remainingSeconds:74, phase:"Upload")
         let work = WorkStatus(operation:"Syncing folders", detail:"Applying changes · 12 of 24", statistics:stats)
         _ = try capture(WorkProgress(model:model,status:work).frame(width:700,height:360), "progress")
+        let account = DriveAccount(permissionID: "test", name: "Studio Test", email: "studio@example.org", photo: nil)
+        model.sampleAccount(nil)
+        let setup = try capture(DriveSettings(model:model, configured:nil), "setup")
+        let signIn = try capture(DriveSettings(model:model, configured:directory), "sign-in")
+        precondition(setup != signIn)
+        model.sampleAccount(account, expired:true)
+        _ = try capture(DriveSettings(model:model, configured:nil), "expired")
+        model.sampleAccount(account)
         _ = try capture(DriveSettings(preview:model), "advanced")
         _ = try capture(PairEditor(model:model), "new")
         let browser = FolderBrowser()
@@ -71,7 +79,7 @@ struct LayoutTests {
         _ = try capture(DrivePicker(browser:browser,picked:{ _ in }), "picker-dark")
         model.sampleFileUse(FileUseReport(unavailable:true))
         _ = try capture(Confirmation(model:model, plan:model.plan!), "check-unavailable")
-        print("FylSync layout: 19 sample screens rendered, selection changed")
+        print("FylSync layout: 22 sample screens rendered, selection changed")
     }
 }
 #endif

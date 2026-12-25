@@ -174,10 +174,15 @@ struct PairEditor: View {
 
 struct DriveSettings: View {
     @ObservedObject var model: FylSyncModel
-    init(model: FylSyncModel) { self.model = model }
+    private let configured: URL?
+    init(model: FylSyncModel, configured: URL? = GoogleDrive.configuredClient) {
+        self.model = model
+        self.configured = configured
+    }
     #if FYLSYNC_LAYOUT_TESTS
     init(preview model: FylSyncModel) {
         self.model = model
+        configured = nil
         _expanded = State(initialValue: true)
         _advanced = State(initialValue: true)
         _secondAccount = State(initialValue: true)
@@ -199,38 +204,43 @@ struct DriveSettings: View {
                 WorkProgress(model: model, status: work)
             } else {
                 if model.connected {
-                    Label("Authorization saved on this Mac", systemImage: "checkmark.circle.fill").foregroundStyle(Color.pine)
-                    Text("All Drive pairs use this connection. Disconnecting removes the saved sign-in from this Mac. You can revoke access in your Google account.")
+                    accountHeader
+                    Text("All Drive pairs use this account. Disconnect to switch accounts. You can also [revoke access at Google](https://myaccount.google.com/connections).")
+                        .font(.callout).foregroundStyle(.secondary)
+                    if model.needsReconnect {
+                        Label("Access expired or was revoked. Reconnect to continue.", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color.ochre)
+                    } else {
+                        Divider()
+                        driveTest
+                    }
                 } else {
-                    Text("Use your own Google Cloud project with the Drive API enabled. Create a Desktop app OAuth client, then choose the downloaded JSON file. Your browser will open for sign-in.")
-                }
-                Text("FylSync requests full Drive access. Avoid simultaneous edits. Use disposable files and a dedicated account. Sign-in credentials stay in Keychain. Keep the transfer cache private. It can contain sensitive upload session links.")
-                    .font(.callout).foregroundStyle(.secondary)
-                if model.connected {
+                    Text("FylSync needs permission to see, edit, create and delete **all your Google Drive files** to sync existing folders. Review the requested access before continuing.")
+                    Text("Check the app and account in your browser. FylSync saves your sign-in in this Mac’s Keychain.")
+                        .font(.callout).foregroundStyle(.secondary)
                     Divider()
-                    driveTest
+                    if let configured {
+                        Button("Sign in with Google") { model.drive(.desktop(configured)) }
+                            .buttonStyle(.borderedProminent).controlSize(.large)
+                        Text("In Google’s testing mode, access lasts seven days. Choose Reconnect to renew it.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        DisclosureGroup("Use your own Google Cloud project") { setupGuide.padding(.top, 8) }
+                    } else {
+                        setupGuide
+                    }
                 }
                 if let error = model.driveError { Text(error).foregroundStyle(Color.danger) }
                 HStack {
                     if model.connected {
                         Button("Disconnect…", role: .destructive) { remove = true }
-                    }
-                    Button(model.connected ? "Reconnect…" : "Choose OAuth JSON…") {
-                        let panel = NSOpenPanel()
-                        panel.allowedContentTypes = [.json]
-                        panel.canChooseDirectories = false
-                        panel.allowsMultipleSelection = false
-                        panel.prompt = "Connect"
-                        if panel.runModal() == .OK, let file = panel.url {
-                            resetTest()
-                            model.drive(file)
-                        }
+                        Button("Reconnect…") { resetTest(); model.drive(.reconnect) }
                     }
                     Spacer()
                     Button("Done") { model.sheet = nil }.keyboardShortcut(.defaultAction)
                 }
             }
         }.fixedSize(horizontal: false, vertical: true).padding(23).frame(width: 516)
+        .task { await model.loadDriveAccount() }
         .onAppear { if !model.demo { model.driveError = nil; resetTest() } }
         .onDisappear { resetTest() }
         .interactiveDismissDisabled(model.busy)
@@ -238,6 +248,37 @@ struct DriveSettings: View {
             Button("Cancel", role: .cancel) {}
             Button("Disconnect", role: .destructive) { resetTest(); model.drive(nil) }
         } message: { Text("Saved pairs stay in FylSync. Connect again to compare them.") }
+    }
+
+    private var accountHeader: some View {
+        HStack(spacing: 12) {
+            if let photo = model.driveAccount?.photo, let image = NSImage(data: photo) {
+                Image(nsImage: image).resizable().scaledToFill().frame(width: 42, height: 42).clipShape(Circle())
+            } else {
+                Image(systemName: "person.crop.circle.fill").font(.system(size: 38)).foregroundStyle(Color.inkBlue)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(model.driveAccount?.name ?? "Saved Google account").font(.headline)
+                Text(model.driveAccount?.email ?? "Sign-in saved on this Mac").foregroundStyle(.secondary)
+            }.lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+        }
+    }
+
+    private var setupGuide: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Set up your own connection").font(.headline)
+            Text("1. [Create a project](https://console.cloud.google.com/projectcreate) and [enable the Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) in that project.")
+            Text("2. [Configure Google Auth](https://console.cloud.google.com/auth/overview). For personal testing, choose External and add yourself under [Audience](https://console.cloud.google.com/auth/audience).")
+            Text("3. In [Data Access](https://console.cloud.google.com/auth/scopes), add the full Drive scope (…/auth/drive). Under [Clients](https://console.cloud.google.com/auth/clients), create a Desktop app and download its JSON.")
+            Button("Choose Desktop JSON…") {
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [.json]
+                panel.canChooseDirectories = false
+                panel.allowsMultipleSelection = false
+                panel.prompt = "Sign In"
+                if panel.runModal() == .OK, let file = panel.url { model.drive(.desktop(file)) }
+            }
+        }.font(.callout)
     }
 
     private func resetTest() {

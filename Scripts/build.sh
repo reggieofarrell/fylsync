@@ -1,7 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out="${BUILD_DIR:-$PWD/.build}"
+default="$PWD/.build"
+if [[ ${1:-} == --private-client ]]; then default="$default/private"; fi
+out="${BUILD_DIR:-$default}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 dir="$(mktemp -d "$out/build.XXXXXX")"
@@ -10,6 +12,27 @@ flags=(-O -whole-module-optimization)
 if [[ ${1:-} == --preview ]]; then flags=(-D FYLSYNC_SCREENSHOTS); fi
 app="$dir/FylSync.app"
 mkdir -p "$app/Contents/"{MacOS,Resources} "$dir/FylSync.iconset"
+if [[ ${1:-} == --private-client ]]; then
+    if [[ $# != 2 || $2 != /* ]]; then
+        echo "Supply the absolute path to the private Desktop app JSON." >&2
+        exit 2
+    fi
+    echo "Private build. Anyone with the app can extract the desktop client. Keep it out of public releases." >&2
+    python3 -I - "$2" "$app/Contents/Resources/GoogleDesktop.json" <<'CLIENT'
+import json, pathlib, sys
+source, target = map(pathlib.Path, sys.argv[1:])
+try:
+    if not source.is_file() or source.stat().st_size >= 65536:
+        raise ValueError()
+    client = json.loads(source.read_bytes())["installed"]
+    cid, secret = client["client_id"], client["client_secret"]
+    if not isinstance(cid, str) or not cid.endswith(".apps.googleusercontent.com") or not isinstance(secret, str) or not secret:
+        raise ValueError()
+except (OSError, KeyError, TypeError, ValueError):
+    sys.exit("Invalid Desktop app JSON.")
+target.write_text(json.dumps({"installed": {"client_id": cid, "client_secret": secret}}))
+CLIENT
+fi
 cp Resources/Info.plist "$app/Contents/"
 cp Engine/upstream/License.txt "$app/Contents/Resources/FreeFileSync.txt"
 if [[ -e NOTICE.md ]]; then cp NOTICE.md "$app/Contents/Resources/"; fi

@@ -89,6 +89,15 @@ final class FylSyncModel: ObservableObject {
     #endif
     @Published var storeError: String?
     @Published private(set) var connected = false
+    @Published private(set) var driveAccount: DriveAccount?
+    @Published private(set) var needsReconnect = false
+    #if FYLSYNC_LAYOUT_TESTS
+    func sampleAccount(_ account: DriveAccount?, expired: Bool = false) {
+        driveAccount = account
+        connected = account != nil
+        needsReconnect = expired
+    }
+    #endif
     @Published private(set) var work: WorkStatus?
     @Published private(set) var completed: RunRecord?
     private var worker: WorkerToken?
@@ -169,9 +178,11 @@ final class FylSyncModel: ObservableObject {
                         return
                     }
                     if let title = self.plan?.driveName, title != info.name { self.clear() }
+                    self.needsReconnect = false
                     self.remember(info.name, for: job)
                 case .failure(let error):
                     if self.plan != nil { self.clear() }
+                    if error is DriveReconnectRequired { self.needsReconnect = true }
                     self.folderWarning = error.localizedDescription
                 }
             }
@@ -185,7 +196,7 @@ final class FylSyncModel: ObservableObject {
     }
     var canApply: Bool {
         guard let plan else { return false }
-        return idle && !demo && plan.canCommit && (!plan.job.isDrive || (connected && !checkingFolder && folderWarning == nil))
+        return idle && !demo && plan.canCommit && (!plan.job.isDrive || (connected && !needsReconnect && !checkingFolder && folderWarning == nil))
     }
     private var file: URL { SyncService.home.appendingPathComponent("library.json") }
     @Published private(set) var fileUse = FileUseReport()
@@ -444,7 +455,7 @@ final class FylSyncModel: ObservableObject {
         guard let job, idle else { return }
         clear()
         if demo { plan = DemoLibrary.plan(for: job); return }
-        if job.isDrive && !connected { sheet = .drive; return }
+        if job.isDrive && (!connected || needsReconnect) { sheet = .drive; return }
         cancelLookup()
         run("Comparing folders", detail: "Reading file information…") { progress, cancelled, _ in
             try SyncService.compare(job, progress: progress, cancelled: cancelled)
@@ -467,7 +478,8 @@ final class FylSyncModel: ObservableObject {
 
     func apply(_ consent: ReviewConsent = ReviewConsent(), allowing approved: FileUseReport = FileUseReport()) {
         guard !demo, !busy, !checkingUse, fileUse == approved, let plan, sheet == .confirm, plan.job == job,
-              storeError == nil, plan.canCommit, !checkingFolder, folderWarning == nil else { return }
+              storeError == nil, plan.canCommit, !checkingFolder, folderWarning == nil,
+              !plan.job.isDrive || (connected && !needsReconnect) else { return }
         let counts = ReviewCounts(plan, resolutions)
         guard consent.permits(plan, counts: counts) else { return }
         sheet = nil
@@ -511,20 +523,35 @@ final class FylSyncModel: ObservableObject {
         }
     }
 
-    func drive(_ file: URL?) {
+    func loadDriveAccount() async {
+        #if !FYLSYNC_TESTS
+        guard connected, !demo, !busy, driveAccount == nil else { return }
+        let account = await Task.detached { GoogleDrive.savedAccount() }.value
+        guard connected, !busy, !Task.isCancelled, driveAccount == nil else { return }
+        driveAccount = account
+        #endif
+    }
+
+    func drive(_ source: DriveSignIn?) {
         guard !demo, !busy else { return }
         cancelLookup()
         driveError = nil
         driveTestResult = nil
         clear()
-        run(file == nil ? "Disconnecting" : "Connecting Google Drive",
-            detail: file == nil ? "Removing authorization…" : "Finish signing in with your browser.") { _, cancelled, _ in
-            if let file { try GoogleDrive.connect(clientJSON: file, cancelled: cancelled) }
-            else { try GoogleDrive.disconnect() }
-        } finish: { (result: Result<Void, Error>, stopped) in
-            self.connected = GoogleDrive.isConnected
-            self.refreshFolder()
-            if case .failure(let failure) = result {
+        run(source == nil ? "Disconnecting" : "Connecting Google Drive",
+            detail: source == nil ? "Removing authorization…" : "Finish signing in with your browser.") { _, cancelled, _ -> DriveAccount? in
+            if let source { return try GoogleDrive.connect(source, cancelled: cancelled) }
+            try driveCheck(cancelled)
+            try GoogleDrive.disconnect()
+            return nil
+        } finish: { result, stopped in
+            switch result {
+            case .success(let account):
+                self.driveAccount = account
+                self.connected = account != nil
+                self.needsReconnect = false
+                self.refreshFolder()
+            case .failure(let failure):
                 self.driveError = stopped ? "Connection cancelled." : failure.localizedDescription
             }
         }
@@ -614,6 +641,7 @@ final class FylSyncModel: ObservableObject {
             DispatchQueue.main.async { [self] in
                 worker = nil
                 work = nil
+                if case .failure(let error) = result, error is DriveReconnectRequired { needsReconnect = true }
                 finish(result, token.cancelled())
             }
         }

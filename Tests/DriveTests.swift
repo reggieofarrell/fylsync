@@ -155,6 +155,7 @@ final class FixtureDrive: DriveTransport {
 #if !DRIVE_ROUND_TRIP
 @main struct DriveTests {
     static func main() throws {
+        try checkGoogleSignIn()
         func expectFailure<T>(_ work: () throws -> T) {
             do { _ = try work(); fatalError("Expected operation to stop") }
             catch is FylSyncError { }

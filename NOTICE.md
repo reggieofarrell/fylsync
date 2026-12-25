@@ -1,4 +1,4 @@
-# FylSync 0.6.2 • personal test build
+# FylSync 0.7.0 • personal test build
 
 FylSync is an independent macOS adaptation. It incorporates parts of FreeFileSync 14.14, copyright Zenju, available at https://freefilesync.org/download.php. FylSync is unaffiliated with the FreeFileSync, Google and Ableton teams.
 

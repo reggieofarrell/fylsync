@@ -21,6 +21,7 @@ __pycache__/
 # Local settings and Google credentials
 .env
 .env.*
+GoogleDesktop.json
 client_secret*.json
 credentials.json
 token.json

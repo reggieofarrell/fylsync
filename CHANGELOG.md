@@ -2,6 +2,14 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.7.0 — 2026-12-24 (build 10)
+
+- Added **Sign in with Google** on configured Macs and an in-app setup guide for a personal desktop client.
+- Show the connected account name, email and thumbnail when available. Keep the profile in this Mac’s Keychain.
+- Reconnect with the saved client after access expires. Check the returning account ID before replacing a known sign-in.
+- Added an opt-in build for invited testers. Standard builds and source archives exclude OAuth configuration.
+- Added offline sign-in tests, account and setup screen checks, and Drive profile field checks against Google’s public schema.
+
 ## 0.6.2 — 2026-12-24 (build 9)
 
 - Established FylSync as a standalone Mac app with a dedicated bundle identifier, local library, recovery vault, transfer cache and Google Drive Keychain entry.

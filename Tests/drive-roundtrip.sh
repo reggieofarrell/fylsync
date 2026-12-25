@@ -10,7 +10,7 @@ cleanup() {
 }
 trap cleanup EXIT
 Engine/build.sh "$tmp/libFylSync.a"
-swiftc -swift-version 5 -import-objc-header Engine/FylSyncEngine.h Core/*.swift Drive/*.swift Engine/Tree.swift Tests/DriveTests.swift "$tmp/libFylSync.a" -lc++ -o "$tmp/DriveTests"
+swiftc -swift-version 5 -import-objc-header Engine/FylSyncEngine.h Core/*.swift Drive/*.swift Engine/Tree.swift Tests/DriveTests.swift Tests/OAuthTests.swift "$tmp/libFylSync.a" -lc++ -o "$tmp/DriveTests"
 "$tmp/DriveTests"
 swiftc -swift-version 5 -D FYLSYNC_TESTS -D DRIVE_ROUND_TRIP \
     -import-objc-header Engine/FylSyncEngine.h Core/*.swift Drive/*.swift Engine/Tree.swift \
