@@ -3,7 +3,8 @@ import CryptoKit
 
 struct FylSyncError: LocalizedError {
     let message: String
-    init(_ message: String) { self.message = message }
+    let itemOnly: Bool
+    init(_ message: String, itemOnly: Bool = false) { self.message = message; self.itemOnly = itemOnly }
     var errorDescription: String? { message }
 }
 func sha256(_ data: Data) -> String { hexDigest(SHA256.hash(data: data)) }
@@ -54,12 +55,52 @@ enum BuiltInExclusions {
 func ignoreName(_ name: String) -> Bool {
     BuiltInExclusions.excludes(name)
 }
+// Keep POSIX paths as keys everywhere. Finder renders a colon within a Mac
+// filename as a slash. Split off components BEFORE using this for display.
+func finderPath(_ path: String) -> String {
+    path.replacingOccurrences(of: ":", with: "/")
+}
+
+private func unsupportedCharacter(_ scalar: Unicode.Scalar) -> Bool {
+    scalar.properties.generalCategory == .control || CharacterSet.newlines.contains(scalar) ||
+    (0x202A...0x202E).contains(scalar.value) || (0x2066...0x2069).contains(scalar.value)
+}
+
 func validatePath(_ path: String, archived: Bool = false) throws {
-    guard path.utf8.count <= 3000 else { throw FylSyncError("Path is too long. Choose a more specific project folder.") }
-    for s in path.split(separator: "/", omittingEmptySubsequences: false) {
-        guard !s.isEmpty, s != ".", s != "..", s.utf8.count <= 255, !s.utf8.contains(47), !s.utf8.contains(58),
-              !s.utf8.contains(92), !s.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
-              !BuiltInExclusions.excludes(String(s), archived: archived) else { throw FylSyncError("Unsupported or unsafe path: \(path.debugDescription)") }
+    func problem(_ reason: String) -> FylSyncError {
+        FylSyncError("\(reason) \(path.debugDescription)", itemOnly: true)
+    }
+    guard path.utf8.count <= 3000 else { throw problem("Path exceeds 3,000 UTF-8 bytes.") }
+    let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+    guard parts.count <= 128 else { throw problem("Path exceeds 128 levels.") }
+    for s in parts {
+        guard !s.isEmpty, s != ".", s != "..", !s.utf8.contains(47) else {
+            throw problem("Empty, relative or ambiguous path component.")
+        }
+        guard s.utf16.count <= 255 else { throw problem("A name exceeds 255 UTF-16 units.") }
+        guard !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw problem("A name contains only whitespace.")
+        }
+        if let c = s.unicodeScalars.first(where: unsupportedCharacter) {
+            throw problem(String(format: "Unsupported control character U+%04X.", c.value))
+        }
+        guard !BuiltInExclusions.excludes(String(s), archived: archived) else {
+            throw problem("Reserved metadata or temporary filename.")
+        }
+    }
+}
+struct ScanIssue: Hashable {
+    enum Side: String { case left, right, both }
+    let side: Side
+    let path: String
+    let reason: String
+
+    var displayPath: String {
+        let label = finderPath(path)
+        guard label.unicodeScalars.contains(where: unsupportedCharacter) else { return label }
+        return label.unicodeScalars.map {
+            unsupportedCharacter($0) ? String(format: "‹U+%04X›", $0.value) : String($0)
+        }.joined()
     }
 }
 struct Stamp: Codable, Equatable {
@@ -131,6 +172,7 @@ struct Plan {
     var interrupted: Bool = false
     var skipped: Set<String> = []
     var ignoredCount = 0
+    var issues: [ScanIssue] = []
     var driveName: String? = nil
     var selectedChanges: [Change] { changes.filter { !skipped.contains($0.path) } }
 }
@@ -165,9 +207,9 @@ struct VaultLocation: Codable, Equatable {
     let identity: String
 }
 
-// A backslash quotes filter symbols in literal filenames. It cannot occur in a synced path.
+// A backslash quotes filter symbols, including a literal backslash.
 enum FilterSyntax {
-    private static let symbols = "*?[]"
+    private static let symbols = "*?[]\\"
 
     static func literal(_ name: String) -> String {
         var result = ""
@@ -237,7 +279,7 @@ struct SyncSettings: Codable, Equatable {
             if rule.hasSuffix("/") { rule.removeLast() }
             let parts = rule.split(separator: "/", omittingEmptySubsequences: false)
             guard rule.utf8.count <= 512, parts.count <= 64,
-                  rule.rangeOfCharacter(from: .controlCharacters) == nil,
+                  !rule.unicodeScalars.contains(where: { $0.properties.generalCategory == .control || CharacterSet.newlines.contains($0) }),
                   parts.allSatisfy(FilterSyntax.validComponent) else {
                 throw FylSyncError("Invalid filter “\(rule)”. Use * or ? within names, ** between folders and / for paths.")
             }

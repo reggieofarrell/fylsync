@@ -274,6 +274,15 @@ enum SyncService {
             throw FylSyncError("The selected vault folder is missing or has changed. Reconnect the original disk or choose another location in Sync Settings.")
         }
     }
+    // No exclusive() here: a compatibility check must not create a state
+    // directory, acquire a writable lock, stage files or persist approval.
+    static func compatibility(_ job: Job, progress: @escaping Report, cancelled: @escaping Cancelled) throws -> CompatibilityReport {
+        guard !cancelled() else { throw CancellationError() }
+        let checked = job.volumePins == nil && !job.wholeDrives.isEmpty ? try VolumeReview(job).confirmed() : job
+        let (local, remote) = try openPair(checked, cancelled)
+        return try Session(checked, local, remote, progress, cancelled).compatibility()
+    }
+
     static func compare(_ job: Job, progress: @escaping Report, cancelled: @escaping Cancelled) throws -> Plan {
         try exclusive(home) {
             let (local, remote) = try openPair(job, cancelled)
@@ -369,21 +378,21 @@ struct Session {
         var result: Result<[String:Stamp],Error>?
     }
 
-    private func scanPair(verifying: Bool = false) throws -> ([String:Stamp], [String:Stamp]) {
+    private func scanPair(_ leftInfo: ScanInventory, _ rightInfo: ScanInventory, verifying: Bool) throws -> ([String:Stamp], [String:Stamp]) {
         let local = verifying ? "Verifying local files" : "Checking this Mac"
         let remote = verifying ? "Verifying the second folder" : "Checking the second folder"
-        guard job.isDrive, a is Disk, b is GoogleDrive else {
-            return try (scan(a, local), scan(b, remote))
+        guard job.isDrive, a is Disk, b is GoogleDrive, !leftInfo.metadataOnly else {
+            return try (scan(a, local, leftInfo), scan(b, job.isDrive ? "Checking Google Drive" : remote, rightInfo))
         }
         try checkpoint()
         progress(local, 0, 0)
         let task = LocalScan()
         let group = DispatchGroup()
         DispatchQueue.global(qos: .userInitiated).async(group: group) {
-            task.result = Result { try self.validatedScan(self.a, local, stopped: task.stopped) }
+            task.result = Result { try self.validatedScan(self.a, local, leftInfo, stopped: task.stopped) }
         }
         // All progress and Drive activity stays on the session's own queue.
-        let right = Result { try scan(b, verifying ? "Verifying Google Drive" : "Checking Google Drive") }
+        let right = Result { try scan(b, verifying ? "Verifying Google Drive" : "Checking Google Drive", rightInfo) }
         if case .failure = right { task.abort() }
         group.wait()
         try checkpoint()
@@ -392,23 +401,50 @@ struct Session {
         return try (left.get(), remoteFiles)
     }
 
-    private func scan(_ endpoint: Endpoint, _ title: String) throws -> [String:Stamp] {
+    private func scan(_ endpoint: Endpoint, _ title: String, _ inventory: ScanInventory) throws -> [String:Stamp] {
         try checkpoint()
         progress(title,0,0)
-        return try validatedScan(endpoint, title)
+        return try validatedScan(endpoint, title, inventory)
     }
-    private func validatedScan(_ endpoint: Endpoint, _ title: String,
+    private func validatedScan(_ endpoint: Endpoint, _ title: String, _ inventory: ScanInventory,
                                stopped: () -> Bool = { false }) throws -> [String:Stamp] {
         let files: [String:Stamp]
-        if let disk = endpoint as? Disk { files = try disk.scan(stopped: stopped) }
-        else { files = try endpoint.scan() }
+        if let disk = endpoint as? Disk { files = try disk.scan(stopped: stopped, inventory: inventory) }
+        else if let drive = endpoint as? GoogleDrive { files = try drive.scan(inventory: inventory) }
+        else {
+            guard !inventory.metadataOnly else { throw FylSyncError("This endpoint cannot inspect metadata.") }
+            files = try endpoint.scan()
+            for path in files.keys { inventory.record(path, directory: false) }
+        }
         guard files.values.allSatisfy({ isHash($0.digest) && !$0.token.isEmpty && $0.size >= 0 }) else {
             throw FylSyncError("Invalid or incomplete file metadata in \(title).")
         }
         return files
     }
-    func compare() throws -> Plan { try inspect().plan }
-    fileprivate func inspect() throws -> Snapshots {
+    private func scanResults(history: [String:String], metadataOnly: Bool = false, verifying: Bool = false)
+        throws -> (left: [String:Stamp], right: [String:Stamp], report: CompatibilityReport, protected: ProtectedPaths) {
+        let a = ScanInventory(.left, metadataOnly: metadataOnly, progress: progress)
+        let b = ScanInventory(.right, metadataOnly: metadataOnly, progress: progress)
+        let (left, right) = try scanPair(a, b, verifying: verifying)
+        try checkpoint()
+        let report = CompatibilityReport(a, b, history: history)
+        let protected = ProtectedPaths(report.issues)
+        try checkpoint()
+        return (left.filter { !protected.contains($0.key) }, right.filter { !protected.contains($0.key) }, report, protected)
+    }
+
+    private func history(_ base: Baseline?) -> [String:String] {
+        (base?.files ?? [:]).filter { !exclusions.excludesSavedPath($0.key) }
+    }
+
+    func compatibility() throws -> CompatibilityReport {
+        try validatePair()
+        let base = try baseline()
+        _ = try pending(base)
+        return try scanResults(history: history(base), metadataOnly: true).report
+    }
+
+    private func validatePair() throws {
         try checkpoint()
         guard !a.identity.isEmpty, !b.identity.isEmpty, a.identity != b.identity else { throw FylSyncError("The two folders must have separate identities.") }
         try job.settings.validate()
@@ -417,11 +453,16 @@ struct Session {
                 throw DriveLogin.unavailable
             }
         }
+    }
+    func compare() throws -> Plan { try inspect().plan }
+    fileprivate func inspect() throws -> Snapshots {
+        try validatePair()
         let base = try baseline()
-        let old = (base?.files ?? [:]).filter { !exclusions.excludesSavedPath($0.key) }
+        let previous = history(base)
         let uncertain = Set(base?.uncertain ?? [])
         let stopped = try pending(base)
-        let (left, right) = try scanPair()
+        let (left, right, report, protected) = try scanResults(history: previous)
+        let old = previous.filter { !protected.contains($0.key) }
         try checkpoint()
         progress("Comparing file content",0,0)
         let all = Set(old.keys).union(left.keys).union(right.keys)
@@ -471,12 +512,13 @@ struct Session {
         let initial = base == nil || (changes.isEmpty && (stopped != nil || refresh))
         return Snapshots(base: base, plan: Plan(job: job, changes: changes, local: left, remote: right,
                                                token: id, initial: initial, interrupted: stopped != nil,
-                                               ignoredCount: ignored, driveName: (b as? GoogleDrive)?.projectTitle), stopped: stopped)
+                                               ignoredCount: ignored, issues: report.issues, driveName: (b as? GoogleDrive)?.projectTitle), stopped: stopped)
     }
     private func targets(_ plan: Plan, _ choices: [String:Resolution]) throws -> [Target] {
         var list: [Target] = []
         var names = Set(plan.local.keys).union(plan.remote.keys)
         var taken = Set(names.map(foldName))
+        let protected = ProtectedPaths(plan.issues)
         for change in plan.selectedChanges {
             let p = change.path, l = change.local, r = change.remote
             if let from = change.moveFrom, let previous = change.moved {
@@ -510,7 +552,7 @@ struct Session {
                         sibling = ns.deletingPathExtension + label + (ext.isEmpty ? "" : "." + ext)
                     } while taken.contains(foldName(sibling))
                     try validatePath(sibling)
-                    guard !exclusions.excludes(sibling,false) else {
+                    guard !protected.contains(sibling), !exclusions.excludes(sibling,false) else {
                         throw FylSyncError("The Keep Both filename is excluded. Change the filter or conflict decision first.")
                     }
                     names.insert(sibling); taken.insert(foldName(sibling))
@@ -530,7 +572,7 @@ struct Session {
                  statistics: @escaping (TransferStats) -> Void = { _ in }) throws -> URL {
         let snap = try inspect(), plan = snap.plan
         guard preview.job == job, preview.driveName == plan.driveName, preview.token == plan.token, preview.local == plan.local, preview.remote == plan.remote,
-              preview.changes == plan.changes, preview.initial == plan.initial, preview.interrupted == plan.interrupted else {
+              preview.changes == plan.changes, preview.issues == plan.issues, preview.initial == plan.initial, preview.interrupted == plan.interrupted else {
             throw FylSyncError("Files or history changed after review. Compare again before syncing.")
         }
         guard preview.ignoredCount == plan.ignoredCount,
@@ -616,7 +658,7 @@ struct Session {
                 }
                 try TransferPool.run(cursor..<end, drive: drive, starting: { i in
                     try checkpoint()
-                    progress("Saving originals · \(originals[i].1)", captured, originals.count)
+                    progress("Saving originals · \(finderPath(originals[i].1))", captured, originals.count)
                 }, perform: { i, worker, lane in
                     let (side, path, stamp) = originals[i]
                     let url = copyPath(side, path)
@@ -778,7 +820,7 @@ struct Session {
                 }
                 try TransferPool.run(cursor..<end, drive: drive, starting: { i in
                     try checkpoint()
-                    progress("Applying · \(steps[i].path)", log.finished, steps.count)
+                    progress("Applying · \(finderPath(steps[i].path))", log.finished, steps.count)
                 }, perform: { i, worker, lane in
                     try apply(steps[i], worker, lane)
                 }, confirmed: { i in
@@ -793,8 +835,8 @@ struct Session {
                 })
                 cursor = end
             }
-            let (l, r) = try scanPair(verifying: true)
-            guard affected.allSatisfy({ left[$0] == right[$0] }), l.mapValues(\.digest) == left, r.mapValues(\.digest) == right else {
+            let (l, r, finalReport, protected) = try scanResults(history: history(snap.base), verifying: true)
+            guard finalReport.issues == plan.issues, affected.allSatisfy({ left[$0] == right[$0] }), l.mapValues(\.digest) == left, r.mapValues(\.digest) == right else {
                 throw FylSyncError("Final verification found a difference. Compare again before continuing.")
             }
             try checkpoint()
@@ -807,7 +849,7 @@ struct Session {
             var uncertain = Set(snap.base?.uncertain ?? [])
             let observed = Set(files.keys).union(left.keys).union(right.keys).union(before.keys).union(uncertain)
             for path in observed {
-                let excluded = exclusions.excludesSavedPath(path)
+                let excluded = protected.contains(path) || exclusions.excludesSavedPath(path)
                 if !excluded, left[path] == right[path] {
                     files[path] = left[path]
                     tokens[path] = r[path]?.token

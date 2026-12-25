@@ -115,7 +115,7 @@ extension Change {
 
     func explanation(_ resolution: Resolution, job: Job) -> String {
         if let previous = moveFrom {
-            return "Move “\(previous)” to “\(path)” on the \(action == .upload ? "right" : "left"). Select or skip both paths together."
+            return "Move “\(finderPath(previous))” to “\(finderPath(path))” on the \(action == .upload ? "right" : "left"). Select or skip both paths together."
         }
         if action == .conflict, resolution == .keepBoth, local != nil, remote != nil {
             return "Save the right version under a new name in both folders. Use the left version at the original path."
@@ -134,10 +134,12 @@ extension Change {
 
 extension Plan {
     var selectedCount: Int { changes.count - skipped.count }
-    var canCommit: Bool { changes.isEmpty ? initial : selectedCount > 0 }
-    var isPartial: Bool { !skipped.isEmpty || ignoredCount > 0 }
-    var skippedSummary: String? {
+    var canCommit: Bool { changes.isEmpty ? initial && (issues.isEmpty || !local.isEmpty || !remote.isEmpty) : selectedCount > 0 }
+    var isPartial: Bool { !skipped.isEmpty || ignoredCount > 0 || !issues.isEmpty }
+    var skippedSummary: String? { summary(includeIssues: true) }
+    func summary(includeIssues: Bool) -> String? {
         var parts: [String] = []
+        if includeIssues && !issues.isEmpty { parts.append("\(issues.count) compatibility \(issues.count == 1 ? "issue" : "issues")") }
         if !skipped.isEmpty { parts.append("\(skipped.count) unchecked") }
         if ignoredCount > 0 { parts.append("\(ignoredCount) skipped by sync rules") }
         if let includes = job.settings.inclusions, !includes.isEmpty { parts.append("\(includes.count) include patterns active") }

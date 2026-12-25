@@ -272,6 +272,43 @@ import Foundation
             try check(fake.items["metadata\(i)"]?.trashed == false, "ignored Drive item untouched")
         }
         print("PASS – metadata moves in both directions without media transfer, compound selection, Drive filters")
+        let special = "Documents : Pro Tools/Mix : O'Neil\\session.ptx"
+        try put(filtered,special,Data([9,8,7]))
+        try sync(preview(filtered))
+        try sync(preview(b))
+        try check(try read(b,special) == Data([9,8,7]), "literal names round trip through Drive")
+        try put(filtered,"Blocked/track",Data([3]))
+        try sync(preview(filtered))
+        let blocked = fake.items.values.first { $0.title == "Blocked" }!.id
+        fake.inaccessible = [blocked]
+        fake.items["native"] = .init(id:"native", parent:"shared", title:"Notes", bytes:Data())
+        fake.native = ["native"]
+        fake.items["slash"] = .init(id:"slash", parent:"shared", title:"Folder/Bad", bytes:Data([0]))
+        for key in ["dupe1","dupe2"] {
+            fake.items[key] = .init(id:key, parent:"shared", title:"same", bytes:Data([1]))
+        }
+        try put(filtered,"Notes",Data([1]))
+        try put(filtered,"same",Data([0]))
+        try put(filtered,"Blocked/track",Data([4]))
+        try put(filtered,"Folder/Bad",Data([0]))
+        try put(filtered,"safe",Data([6]))
+        let reads = fake.mediaRequests, beforeScanWrites = fake.writes
+        fake.noChecksum = true
+        let report = try session(filtered).compatibility()
+        fake.noChecksum = false
+        try check(Set(report.issues.map(\.path)) == ["Notes","Blocked","Folder/Bad","same"] &&
+                  fake.mediaRequests == reads && fake.writes == beforeScanWrites,"read-only metadata scan with missing Drive checksums")
+        let allowed = try preview(filtered)
+        try check(allowed.changes.map(\.path) == ["safe"] && allowed.issues == report.issues,"Drive protected paths")
+        try sync(allowed)
+        fake.inaccessible = []
+        let resumed = try preview(filtered)
+        try check(resumed.changes.map(\.path) == ["Blocked/track"] && resumed.changes.first?.action == .upload,
+                  "Drive history retained through inaccessible subtree")
+        fake.partial = true
+        try fails({ _ = try session(filtered).compatibility() }, "incomplete")
+        fake.partial = false
+        print("PASS – read-only Drive compatibility, protected subtrees, native documents, duplicate titles, slashes, escaped names, retained history")
         print("Drive round trip passed — two client histories, nested files, empty files, conflicts, revocation, omitted items, verified renames, Trash, stale previews, HTTP 412 and lost response recovery")
     }
 }

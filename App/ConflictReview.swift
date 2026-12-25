@@ -60,7 +60,7 @@ struct ConflictReview: View {
                             let next = proposed(item)
                             let action = item.effective(next)
                             HStack(spacing: 10) {
-                                Text(item.path).lineLimit(1).truncationMode(.middle).help(item.path)
+                                Text(finderPath(item.path)).lineLimit(1).truncationMode(.middle).help(finderPath(item.path))
                                 Spacer(minLength: 0)
                                 Text(item.choice(next, job: batch.job)).fontWeight(.medium).fixedSize()
                                     .foregroundStyle(action == .deleteLocal || action == .deleteRemote

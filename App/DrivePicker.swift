@@ -24,12 +24,12 @@ struct FolderLink: View {
             }
         } label: {
             HStack(spacing:4) {
-                Text(drive ? path : (path as NSString).abbreviatingWithTildeInPath)
+                Text(drive ? path : finderPath((path as NSString).abbreviatingWithTildeInPath))
                     .lineLimit(1).truncationMode(.middle)
                 Image(systemName:"arrow.up.right").font(.caption2).accessibilityHidden(true)
             }.foregroundStyle(Color.inkBlue).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(demo)
-            .help((drive ? "Open in Google Drive\n" : "Open in Finder\n") + path)
+            .help((drive ? "Open in Google Drive\n" : "Open in Finder\n") + (drive ? path : finderPath(path)))
             .contextMenu {
                 if drive && !demo {
                     Button("Copy Folder ID") { copyID(pair.remote) }

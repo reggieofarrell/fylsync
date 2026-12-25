@@ -1,4 +1,4 @@
-# FylSync • Mac preview 0.9.3
+# FylSync • Mac preview 0.9.4
 
 [Download for Mac](https://github.com/reggieofarrell/fylsync/releases/latest) · [Website](https://reggieofarrell.github.io/fylsync/) · [Privacy policy](https://reggieofarrell.github.io/fylsync/privacy.html) · [Terms of use](https://reggieofarrell.github.io/fylsync/terms.html)
 
@@ -69,6 +69,14 @@ Collect any linked media and check application, plug-in and library compatibilit
 
 **One person edits or syncs at a time.** Wait for the first Mac to finish before starting the second. Pause other sync tools that touch the same working folder. Agreements are tracked independently on each Mac. There is no distributed lock. When a Drive item disappears, FylSync checks its original ID before proposing local removal. Lost visibility, an unconfirmed deletion or an unreadable Trash record stops the comparison. The owner may have to restore sharing or restore the item from Trash. Older pairs without stored Drive IDs should save a matching comparison while both copies are intact. Do not enable GoodSync encryption or packing on a shared folder intended for ordinary files.
 
+## Check an existing folder pair
+
+Choose **Sync → Compatibility Scan…** or click the checklist beside Sync Settings. FylSync inspects both sides with your current filters and reports eligible file counts. Search by side, path or reason. The scan checks names, types and access without hashing file contents, downloading Drive media, creating a sync baseline or changing either folder. Starting a scan clears the current Compare preview, including unchecked rows and unsaved conflict choices. Run **Compare** again before syncing. Reading file contents can reveal additional problems.
+
+When Compare finds an isolated issue, choose **Review Skipped…** to see the details. FylSync protects the affected path and its descendants on both sides, including previous sync history. Other files can still sync. Fix the issue or adjust your filters and compare again. An inaccessible root, a disconnected drive, an incomplete listing, damaged history or an unfinished staging file can stop the whole comparison.
+
+Finder displays a slash within a Mac filename where the filesystem uses a colon. A folder shown as `Documents / Pro Tools` is one folder. FylSync preserves `Documents : Pro Tools` on disk and when uploading to Drive. In filter patterns use the colon for this character and a slash between folders. Use `\\` to match one literal backslash. The picker handles escaping. A literal slash in a Google Drive title is ambiguous and appears in the report. Names are limited to 255 UTF-16 units per component, with a 128-level and 3,000 UTF-8 byte limit per relative path.
+
 ## Choosing what to sync
 
 **Sync settings** applies to the selected pair on this Mac. Saving a change clears the previous comparison. New pairs start with two-way sync, no custom exclusions and protection for replaced and deleted files. Existing pairs keep their settings.
@@ -113,7 +121,7 @@ Choose an action for different versions and, separately, whether to restore or d
 - If two versions differ from the last agreement, **Keep both** saves the right version as a sibling on both sides. The left version keeps the original filename. When one side was deleted and the other edited, this choice restores the surviving file. Choosing a missing side instead propagates its deletion.
 - A unique, unchanged file can appear as a move or rename after the first agreed version. FylSync checks the content hash on both sides and the recorded Drive file ID where applicable. It renames on disk or updates Drive metadata, keeping the same Drive ID. Duplicate content, edits or uncertain identity can leave separate creation and deletion rows or require review. FylSync installs new files before replacing existing files and processes deletions last. Empty folders are not copied or removed.
 - The app transfers ordinary file contents only. It does not replicate ownership, permissions, tags, filesystem metadata or executable bits between endpoints. Original local files are captured using an APFS clone or a full filesystem copy where supported. A destination is a new user-private file. Do not use this build for system folders, applications, library bundles, live databases, executables, cloud placeholders or folders requiring preservation of Mac metadata.
-- FylSync rejects symlinks, hard-linked files, resource forks, special files, ambiguous case or normalization, nested volumes and invalid paths. It skips Finder metadata, AppleDouble files, _gsdata_, .ffs_db, .ffs_lock and .ffs_tmp. Review Core/Endpoint.swift for exact patterns. Other hidden files can be shared. Prefer dedicated project folders when possible. Keep OAuth client files and secrets elsewhere.
+- FylSync reports and skips symlinks, hard-linked files, resource forks, special files, ambiguous case or normalization, nested volumes and invalid paths. It skips Finder metadata, AppleDouble files, _gsdata_, .ffs_db, .ffs_lock and .ffs_tmp. Review Core/Endpoint.swift for exact patterns. Other hidden files can be shared. Prefer dedicated project folders when possible. Keep OAuth client files and secrets elsewhere.
 
 ## Large files and interrupted transfers
 
@@ -171,7 +179,7 @@ One run is not an atomic transaction across all files. There is no automatic bat
 
 ## Source and tests
 
-Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.3`. The update checker requires a stable release with a matching versioned DMG.
+Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.4`. The update checker requires a stable release with a matching versioned DMG.
 
 Run `FYLSYNC_TEST_KEYCHAIN=1 Tests/drive-roundtrip.sh` to also exercise migration and removal with disposable credentials in a randomly named Keychain service. Regular tests skip this step.
 

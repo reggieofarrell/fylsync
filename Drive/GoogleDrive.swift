@@ -109,11 +109,13 @@ private struct DriveFile: Decodable {
         }
         if isFolder {
             guard capabilities.canListChildren == true else {
-                throw FylSyncError("Drive cannot list a folder. Check access before syncing.")
+                throw FylSyncError("Drive cannot list this folder. Check sharing permissions.", itemOnly: true)
             }
         } else {
             guard !mimeType.hasPrefix("application/vnd.google-apps."), capabilities.canDownload == true else {
-                throw FylSyncError("Drive contains a shortcut, native document or inaccessible file. Choose a folder of downloadable project files.")
+                throw FylSyncError(mimeType.hasPrefix("application/vnd.google-apps.") ?
+                    "This Google document or shortcut has no directly downloadable file." :
+                    "Drive does not allow downloading this file.", itemOnly: true)
             }
         }
     }
@@ -278,7 +280,8 @@ final class GoogleDrive: Endpoint {
     }
 
     private func children(_ parent: DriveFile, named: String? = nil,
-                          diagnosticIDs: Set<String>? = nil, scanning: Bool = false) throws -> [String: DriveFile] {
+                          diagnosticIDs: Set<String>? = nil, scanning: Bool = false,
+                          inventory: ScanInventory? = nil, prefix: String = "") throws -> [String: DriveFile] {
         struct Page: Decodable {
             let items: [DriveFile]
             let nextPageToken: String?
@@ -297,8 +300,8 @@ final class GoogleDrive: Endpoint {
         if let named {
             let cached = spellings[parent.id]?[folded(named)]
             if let cached, cached != named { throw FylSyncError("Case conflict on Drive: \(named)") }
-            let literal = (cached ?? named).replacingOccurrences(of: "'", with: "\\'")
-            params["q"] = "'\(parent.id)' in parents and trashed = false and title = '\(literal)'"
+            let literal = driveLiteral(cached ?? named)
+            params["q"] = "'\(parent.id)' in parents and trashed = false and title = \(literal)"
         }
         if let drive = parent.driveId {
             params["corpora"] = "drive"
@@ -306,6 +309,7 @@ final class GoogleDrive: Endpoint {
         }
         var pages = Set<String>()
         var result: [String: DriveFile] = [:]
+        var ambiguous = Set<String>()
         repeat {
             let page: Page = try driveDecode(request("files", params, resources: [parent.id]))
             guard page.incompleteSearch != true else { throw FylSyncError("Drive returned an incomplete file listing. Compare again.") }
@@ -313,16 +317,28 @@ final class GoogleDrive: Endpoint {
                 if let ids = diagnosticIDs, !ids.contains(item.id) {
                     throw FylSyncError("Choose a completely empty Drive test folder. It must contain no files, hidden items or folders.")
                 }
-                guard !item.title.utf8.contains(47) else { throw FylSyncError("A Drive name contains a slash. Rename it before syncing.") }
+                if item.title.utf8.contains(47) {
+                    guard let inventory else { throw FylSyncError("A Drive name contains a slash. Rename it before syncing.") }
+                    inventory.skip(prefix + item.title, "A literal slash in a Drive name cannot be mapped to a local path.")
+                    continue
+                }
                 guard !item.title.lowercased().hasPrefix(".fylsync-tmp-") else {
                     throw FylSyncError("Found a FylSync temporary item in Drive. Check it before syncing.")
                 }
                 if ignoreName(item.title) { continue }
-                try validatePath(item.title)
+                do { try validatePath(item.title) }
+                catch let error as FylSyncError where error.itemOnly && inventory != nil {
+                    inventory?.skip(prefix + item.title, error.message)
+                    continue
+                }
                 if !scanning { try item.validate(parent: parent.id) }
                 let name = folded(item.title)
-                guard result[name] == nil else {
-                    throw FylSyncError("Duplicate or case-colliding Drive name: \(item.title). Resolve it in Drive first.")
+                if let prior = result[name] {
+                    guard let inventory else { throw FylSyncError("Duplicate or case-colliding Drive name: \(item.title). Resolve it in Drive first.") }
+                    ambiguous.insert(name)
+                    inventory.skip(prefix + prior.title, "Duplicate or case-colliding Drive name.")
+                    inventory.skip(prefix + item.title, "Duplicate or case-colliding Drive name.")
+                    continue
                 }
                 if !scanning, let key = item.resourceKey { keys[item.id] = key }
                 result[name] = item
@@ -331,6 +347,8 @@ final class GoogleDrive: Endpoint {
             guard !next.isEmpty, pages.insert(next).inserted else { throw stale() }
             params["pageToken"] = next
         } while true
+        // Never descend into either member of a duplicate folder pair.
+        for name in ambiguous { result.removeValue(forKey: name) }
         if let ids = diagnosticIDs, Set(result.values.map(\.id)) != ids { throw stale() }
         if named == nil { spellings[parent.id] = result.mapValues(\.title) }
         return result
@@ -360,7 +378,9 @@ final class GoogleDrive: Endpoint {
         return Stamp(digest: digest, size: Int64(count), token: item.token)
     }
 
-    func scan() throws -> [String: Stamp] {
+    func scan() throws -> [String: Stamp] { try scan(inventory: nil) }
+
+    func scan(inventory: ScanInventory?) throws -> [String: Stamp] {
         spellings.removeAll()
         scannedPathsByID.removeAll()
         let selectedFolder = try project()
@@ -370,18 +390,28 @@ final class GoogleDrive: Endpoint {
         var seen: Set<String> = [root.id]
         var folders: [String: String] = [:]
         while let (prefix, folder) = todo.popLast() {
-            for item in try children(folder, scanning: true).values {
+            for item in try children(folder, scanning: true, inventory: inventory, prefix: prefix).values {
                 guard seen.insert(item.id).inserted else { throw stale() }
                 let path = prefix + item.title
-                try validatePath(path)
-                if excludes?(path, item.isFolder) == true { continue }
-                try item.validate(parent: folder.id)
+                if excludes?(path, item.isFolder) == true {
+                    if !item.isFolder && excludes?(path, true) != true { inventory?.filteredFile(path) }
+                    continue
+                }
+                do {
+                    try validatePath(path)
+                    try item.validate(parent: folder.id)
+                    if !item.isFolder { _ = try item.size() }
+                } catch let error as FylSyncError where error.itemOnly && inventory != nil {
+                    inventory?.skip(path, error.message)
+                    continue
+                }
+                inventory?.record(path, directory: item.isFolder)
                 if let key = item.resourceKey { keys[item.id] = key }
                 if item.isFolder {
                     folders[path] = item.id
                     todo.append((path + "/", item))
                 } else {
-                    files[path] = try stamp(item)
+                    if inventory?.metadataOnly != true { files[path] = try stamp(item) }
                     scannedPathsByID[item.id] = path
                 }
             }

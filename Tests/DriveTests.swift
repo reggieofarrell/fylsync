@@ -31,16 +31,19 @@ final class FixtureDrive: DriveTransport {
     var putIDs: [String] = []
     var isSharedRoot = false
     var rootIsShortcut = false
+    var inaccessible = Set<String>()
+    var native = Set<String>()
 
     private func object(_ item: Item) -> [String: Any] {
         var result: [String: Any] = [
             "id": item.id, "title": item.title, "version": String(item.version),
             "parents": [["id": item.parent]], "labels": ["trashed": item.trashed],
             "mimeType": item.bytes == nil ? "application/vnd.google-apps.folder" : "audio/wav",
-            "capabilities": ["canTrash": !forbidTrash, "canAddChildren": true, "canListChildren": true,
-                             "canDownload": true, "canModifyContent": true, "canRename": true,
+            "capabilities": ["canTrash": !forbidTrash, "canAddChildren": true, "canListChildren": !inaccessible.contains(item.id),
+                             "canDownload": !inaccessible.contains(item.id), "canModifyContent": true, "canRename": true,
                              "canMoveItemWithinDrive": true, "canMoveChildrenWithinDrive": true]
         ]
+        if native.contains(item.id) { result["mimeType"] = "application/vnd.google-apps.document" }
         if isSharedRoot && item.id == "shared" { result["driveId"] = "shared" }
         if rootIsShortcut && item.id == "shared" { result["mimeType"] = "application/vnd.google-apps.shortcut" }
         if !noTag { result["etag"] = item.tag }
@@ -83,7 +86,7 @@ final class FixtureDrive: DriveTransport {
                 var files = items.values.filter { $0.parent == parent && !(excludeTrash && $0.trashed) && !omitted.contains($0.id) }
                 if let range = field("q")!.range(of: " and title = '") {
                     targeted = true
-                    let title = String(field("q")![range.upperBound...].dropLast()).replacingOccurrences(of: "\\'", with: "'")
+                    let title = String(field("q")![range.upperBound...].dropLast()).replacingOccurrences(of: "\\'", with: "'").replacingOccurrences(of: "\\\\", with: "\\")
                     files = files.filter { $0.title.lowercased() == title.lowercased() }
                 }
                 return try json(["items": files.map(object), "incompleteSearch": partial])
@@ -315,7 +318,7 @@ final class FixtureDrive: DriveTransport {
         fake.partial = true
         expectFailure { try drive.scan() }
         fake.partial = false
-        for name in ["Set.als", "SET.als", "foo/bar", "foo/\u{301}bar", ".fylsync-tmp-a", "..", "foo:bar"] {
+        for name in ["Set.als", "SET.als", "foo/bar", "foo/\u{301}bar", ".fylsync-tmp-a", "..", "bad\nname"] {
             fake.items["extra"] = FixtureDrive.Item(id: "extra", parent: "shared", title: name, bytes: nil)
             expectFailure { try drive.scan() }
             if name.lowercased() == "set.als" { expectFailure { try drive.remove("Set.als", expected: original) } }

@@ -18,7 +18,7 @@ private struct Library: Codable {
 }
 
 enum FylSyncSheet: String, Identifiable {
-    case add, rename, history, drive, confirm, settings, vault, conflicts, volume
+    case add, rename, history, drive, confirm, settings, vault, conflicts, volume, compatibility
     var id: String { rawValue }
 }
 
@@ -73,6 +73,7 @@ final class FylSyncModel: ObservableObject {
     @Published private var library = Library()
     @Published private(set) var selected: UUID?
     @Published private(set) var plan: Plan?
+    @Published private(set) var compatibilityReport: CompatibilityReport?
     @Published private(set) var volumeReview: VolumeReview?
     @Published private(set) var conflictBatch: ConflictBatch?
     private var priorResolutions: [String:Resolution]?
@@ -349,6 +350,7 @@ final class FylSyncModel: ObservableObject {
     }
 
     private func clear() {
+        compatibilityReport = nil
         if sheet == .conflicts { sheet = nil }
         error = nil
         plan = nil
@@ -565,6 +567,32 @@ final class FylSyncModel: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
+    func scanCompatibility() {
+        guard !demo, let job, idle else { return }
+        if job.isDrive && (!connected || needsReconnect) { sheet = .drive; return }
+        cancelLookup()
+        clear()
+        run("Compatibility scan", detail: "Inspecting names and file types…") { progress, cancelled, _ in
+            try SyncService.compatibility(job, progress: progress, cancelled: cancelled)
+        } finish: { result, stopped in
+            guard !stopped, self.job == job else { return }
+            switch result {
+            case .success(let report):
+                self.compatibilityReport = report
+                self.sheet = .compatibility
+            case .failure(let failure):
+                self.error = failure.localizedDescription
+            }
+        }
+    }
+
+    func reviewIssues() {
+        guard idle, let plan, !plan.issues.isEmpty else { return }
+        compatibilityReport = CompatibilityReport(leftCount: plan.local.count, rightCount: plan.remote.count,
+                                                 issues: plan.issues, metadataOnly: false)
+        sheet = .compatibility
+    }
+
     func compare() {
         guard let job, idle else { return }
         clear()
@@ -633,6 +661,10 @@ final class FylSyncModel: ObservableObject {
                 entry = RunRecord(title: title, details: details, success: true, vault: FileManager.default.fileExists(atPath: vault.path) ? vault : nil,
                                   partial: plan.isPartial, warning: self.runWarning)
                 self.completed = entry
+                if !plan.issues.isEmpty {
+                    self.compatibilityReport = CompatibilityReport(leftCount: plan.local.count, rightCount: plan.remote.count,
+                                                                 issues: plan.issues, metadataOnly: false)
+                }
             case .failure(let failure):
                 entry = RunRecord(title: stopped ? "Sync stopped" : "Sync failed", details: failure.localizedDescription, success: false)
                 let next = plan.job.isDrive

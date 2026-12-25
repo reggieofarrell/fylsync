@@ -13,6 +13,7 @@ echo "FreeFileSync 14.14 source provenance"
 SANITIZE=1 Engine/test.sh
 Scripts/test-local.sh
 Scripts/test-rules.sh
+Scripts/test-compatibility.sh
 Tests/test-retention.sh
 Tests/test-restore.sh "$@"
 Scripts/test-volumes.sh

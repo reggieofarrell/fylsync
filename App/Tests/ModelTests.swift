@@ -460,6 +460,25 @@ struct ModelTests {
         try check(model.idle && model.jobs.isEmpty, "fresh library")
         model.addOrRename(job)
         try check(model.job == job && files.fileExists(atPath: library.path), "saved job")
+        let incompatible = left.appendingPathComponent("Link")
+        try files.createSymbolicLink(at:incompatible,withDestinationURL:parent)
+        let savedLibrary = try Data(contentsOf:library)
+        model.scanCompatibility()
+        try await settle(model,sheet:.compatibility)
+        try check(model.compatibilityReport?.metadataOnly == true && model.compatibilityReport?.issues.first?.path == "Link"
+                  && model.plan == nil && !model.canApply && model.records.isEmpty, "metadata scan produces only a report")
+        model.sheet = nil
+        let skippedPlan = try await preview(model)
+        try check(skippedPlan.isPartial && !model.canApply && skippedPlan.issues.count == 1,"no all-clear or save for skipped-only comparison")
+        model.reviewIssues()
+        try check(model.sheet == .compatibility && model.compatibilityReport?.metadataOnly == false,"review skipped items")
+        model.sheet = nil
+        try check(try Data(contentsOf:library) == savedLibrary,"report did not change the library")
+        try files.removeItem(at:incompatible)
+        model.scanCompatibility()
+        try await settle(model,sheet:.compatibility)
+        try check(model.plan == nil && model.compatibilityReport?.issues.isEmpty == true, "new scan replaces stale comparison")
+        model.sheet = nil
         let initial = try await preview(model)
         try check(initial.changes.isEmpty && initial.initial && ReviewCounts(initial, [:]).warning(initial) != nil,
                   "empty baseline requires review")

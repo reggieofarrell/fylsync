@@ -159,8 +159,8 @@ struct PairEditor: View {
             Text(label).font(.headline)
             HStack {
                 Image(systemName: "folder").foregroundStyle(Color.inkBlue)
-                Text(path.wrappedValue.isEmpty ? "Choose a folder" : path.wrappedValue)
-                    .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(path.wrappedValue)
+                Text(path.wrappedValue.isEmpty ? "Choose a folder" : finderPath(path.wrappedValue))
+                    .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(finderPath(path.wrappedValue))
                 Spacer()
                 Button("Choose…") {
                     let panel = NSOpenPanel()
@@ -228,7 +228,7 @@ struct WholeDriveWarning: View {
                 .font(.title2.bold()).foregroundStyle(Color.ochre)
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(job.diskPaths, id: \.self) { path in
-                    Label(path, systemImage: volumeSlot(path) ? "externaldrive" : "folder")
+                    Label(finderPath(path), systemImage: volumeSlot(path) ? "externaldrive" : "folder")
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if job.isDrive { Label("Google Drive", systemImage: "cloud") }
@@ -553,6 +553,10 @@ struct Confirmation: View {
                 }
                 FolderLink(pair: plan.job, left: false, path: model.endpointName(plan.job), demo: model.demo)
             }.foregroundStyle(.secondary)
+            if !plan.issues.isEmpty {
+                Label("Skipped paths stay untouched on both sides (\(plan.issues.count) compatibility \(plan.issues.count == 1 ? "issue" : "issues")).",
+                      systemImage: "exclamationmark.triangle").foregroundStyle(Color.ochre)
+            }
             if let warning = counts.warning(plan) {
                 Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.ochre)
             }

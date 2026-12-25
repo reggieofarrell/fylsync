@@ -171,6 +171,10 @@ struct PairSettingsView: View {
             filterEditor($filters.exclude, label: "Additional exclusion patterns")
             Text("One pattern per line. / starts at the pair root, * matches within a name, ? matches one character and ** spans folders.")
                 .font(.callout).foregroundStyle(.secondary)
+            if filters.include.contains(":") || filters.exclude.contains(":") {
+                Text("A colon in a pattern matches a slash within a Finder name. Use / between folders.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             Text("Files outside these filters won’t be copied or deleted.")
                 .font(.callout).foregroundStyle(Color.ochre)
             Divider()
@@ -221,9 +225,9 @@ struct PairSettingsView: View {
             panel.resolvesAliases = false
             panel.prompt = target == .include ? "Add to Includes" : "Add to Exclusions"
             switch match {
-            case .path: panel.message = "Choose files or folders inside \(root.lastPathComponent). Their paths will match on both sides."
-            case .name: panel.message = "Choose files or folders inside \(root.lastPathComponent). Their names will match anywhere on both sides."
-            case .type: panel.message = "Choose files inside \(root.lastPathComponent). Their extensions will match anywhere on both sides."
+            case .path: panel.message = "Choose files or folders inside \(finderPath(root.lastPathComponent)). Their paths will match on both sides."
+            case .name: panel.message = "Choose files or folders inside \(finderPath(root.lastPathComponent)). Their names will match anywhere on both sides."
+            case .type: panel.message = "Choose files inside \(finderPath(root.lastPathComponent)). Their extensions will match anywhere on both sides."
             }
             guard panel.runModal() == .OK else { return }
             let added = try filters.add(panel.urls, in: root, match: match, to: target)
@@ -260,8 +264,8 @@ struct PairSettingsView: View {
                 Button("Choose…") { chooseVault() }.disabled(model.demo)
             }
             let path = draft.vaultLocation?.path ?? SyncService.home.appendingPathComponent("Recovery").path
-            Text((path as NSString).abbreviatingWithTildeInPath)
-                .lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled)
+            Text(finderPath((path as NSString).abbreviatingWithTildeInPath))
+                .lineLimit(1).truncationMode(.middle).help(finderPath(path)).textSelection(.enabled)
             Text(usage).font(.callout).foregroundStyle(.secondary)
                 .task(id: path) {
                     if model.demo { usage = "Sample vault · 1.2 GB on disk"; return }

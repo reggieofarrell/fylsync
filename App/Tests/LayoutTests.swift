@@ -65,6 +65,13 @@ struct LayoutTests {
         custom.settings.exclusions = ["Backup/", "*.asd", "**/*.tmp"]
         _ = try capture(PairSettingsView(model:model, job: custom), "settings")
         _ = try capture(PairSettingsView(model:model, job: custom, section:.exclusions), "exclusions")
+        let report = CompatibilityReport(leftCount: 254, rightCount: 250, issues: [
+            ScanIssue(side:.left, path:"_BACKUP/Documents : Pro Tools/Links", reason:"Symbolic link. Only ordinary files are supported."),
+            ScanIssue(side:.right, path:"Sessions/Notes", reason:"This Google document or shortcut has no directly downloadable file."),
+            ScanIssue(side:.both, path:"Audio/Take.wav", reason:"Names differ only in case, spacing or Unicode spelling.")
+        ], metadataOnly: true)
+        _ = try capture(CompatibilityView(job:job, report:report, done:{}), "compatibility")
+        _ = try capture(CompatibilityView(job:job, report:CompatibilityReport(leftCount:12, rightCount:14, issues:[], metadataOnly:true), done:{}), "compatible")
         let whole = Job(name: "Studio", local: "/Volumes/Studio Projects", remote: "/Volumes/Backup/Studio Projects", isDrive: false)
         _ = try capture(WholeDriveWarning(job: whole, comparing: true, cancel: {}, confirm: {}), "whole-drive")
         _ = try capture(BuiltInExclusionsView(), "built-in-exclusions")

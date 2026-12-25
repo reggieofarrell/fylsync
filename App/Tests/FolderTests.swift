@@ -161,7 +161,7 @@ private final class FakeBrowser: FolderBrowsing {
         fake.duplicate = true
         try reject("duplicate") { _ = try client.create("Session",in:home) }
         fake.duplicate = false
-        for bad in ["", ".", "..", "../Mix", "A/B", "bad:name", "a\nb"] {
+        for bad in ["", ".", "..", "../Mix", "A/B", "a\nb", "a\tb"] {
             try reject("unsafe folder") { _ = try client.create(bad,in:home) }
         }
         try reject("virtual location") { _ = try client.create("New",in:FolderLocation(section:.shared)) }

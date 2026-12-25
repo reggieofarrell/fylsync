@@ -89,6 +89,11 @@ import Darwin
             count += Int64(size)
         }
         let compare = { try SyncService.compare(job, progress: { _,_,_ in }, cancelled: { false }) }
+        let started = Date()
+        let scan = try SyncService.compatibility(job, progress: { _,_,_ in }, cancelled: { false })
+        try require(scan.metadataOnly && scan.issues.isEmpty && scan.leftCount == n && scan.rightCount == 0,
+                    "preflight counts before first sync")
+        report("PASS – read-only scan of \(n) files in \(String(format: "%.2f", Date().timeIntervalSince(started))) s")
         let plan = try compare()
         try require(plan.changes.count == n && plan.changes.allSatisfy { $0.action == .upload }, "first comparison")
         try require(plan.local.mapValues(\.digest) == expected, "generated hashes vs source scan")

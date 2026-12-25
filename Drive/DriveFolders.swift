@@ -63,7 +63,7 @@ enum FolderProblem: LocalizedError {
 func newDriveFolderName(_ value: String) throws -> String {
     let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !name.contains("/"), (try? validatePath(name)) != nil else {
-        throw FylSyncError("Enter a valid folder name without slashes or colons.")
+        throw FylSyncError("Enter a valid folder name without slashes.")
     }
     return name
 }

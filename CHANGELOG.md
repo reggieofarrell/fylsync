@@ -2,6 +2,12 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.9.4 — 2026-12-25 (build 19)
+
+- Support Finder slashes, literal backslashes and long Unicode names in comparisons, transfers, filter selections and restores. Preserve the original filename on disk.
+- Add **Sync → Compatibility Scan…** for a read-only check of both folders using the current filters. Search issues by side, path or reason.
+- Let Compare and Sync continue with unrelated files when individual items are inaccessible, unsupported or ambiguous. Review skipped paths on both sides and keep their previous sync history. Incomplete listings, changed roots and damaged history still block the operation.
+
 ## 0.9.3 — 2026-12-25 (build 18)
 
 - Pair a whole writable external drive after a one-time warning. Existing pairs prompt on the next Compare. FylSync verifies drive and folder identities before comparing or syncing and keeps the startup volume protected.

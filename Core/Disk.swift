@@ -6,7 +6,8 @@ import CryptoKit
 
 private let dirFlags = O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW | O_RDONLY
 func posixFailure(_ action: String, _ path: String, _ code: Int32 = errno) -> FylSyncError {
-    FylSyncError("\(action) “\(path)” — \(String(cString: strerror(code))).")
+    FylSyncError("\(action) “\(finderPath(path))” — \(String(cString: strerror(code))).",
+                 itemOnly: code == EPERM || code == EACCES)
 }
 final class Descriptor {
     let raw: Int32
@@ -54,7 +55,7 @@ func readNames(_ folder: Descriptor, _ path: String) throws -> [String] {
         }
         let len = Int(entry.pointee.d_namlen)
         let name = withUnsafeBytes(of: &entry.pointee.d_name) { String(bytes: $0.prefix(len), encoding: .utf8) }
-        guard let name else { throw FylSyncError("Found a non-UTF8 name under \(path).") }
+        guard let name else { throw FylSyncError("Found a non-UTF8 name under \(path).", itemOnly: true) }
         if name != "." && name != ".." { names.append(name) }
     }
 }
@@ -146,26 +147,29 @@ final class Disk: Endpoint {
     }
     private func checkItem(_ info: stat, _ name: String, on volume: dev_t? = nil) throws {
         guard info.st_dev == (volume ?? device), info.st_flags & UInt32(SF_DATALESS) == 0 else {
-            throw FylSyncError("Nested volumes or cloud placeholders are unsafe here. Make \(name) fully local.")
+            throw FylSyncError(info.st_dev != (volume ?? device) ? "A different volume is mounted here."
+                : "Cloud placeholder. Download a local copy first.", itemOnly: true)
         }
         if (info.st_mode & S_IFMT) == S_IFDIR { return }
         guard (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1 else {
-            throw FylSyncError("Found a link or special file at \(name). Choose a folder of ordinary files.")
+            let kind = info.st_mode & S_IFMT
+            let reason = kind == S_IFLNK ? "Symbolic link" : kind == S_IFREG ? "Hard-linked file" : "Special file"
+            throw FylSyncError("\(reason) at \(finderPath(name)). Only ordinary files are supported.", itemOnly: true)
         }
-        guard info.st_size >= 0 else { throw FylSyncError("Missing size for \(name).") }
+        guard info.st_size >= 0 else { throw FylSyncError("Missing size for \(finderPath(name)).", itemOnly: true) }
     }
     private func openFile(_ directory: Descriptor, _ name: String) throws -> Descriptor {
         var s = stat()
         guard fstatat(directory.raw, name, &s, AT_SYMLINK_NOFOLLOW) == 0 else { throw posixFailure("Cannot inspect", name) }
         try checkItem(s, name)
-        guard s.st_mode & S_IFMT == S_IFREG else { throw FylSyncError("A folder replaced \(name). Compare again.") }
+        guard s.st_mode & S_IFMT == S_IFREG else { throw FylSyncError("A folder replaced \(finderPath(name)). Compare again.", itemOnly: true) }
         let f = try Descriptor(openat(directory.raw, name, O_NOFOLLOW | O_CLOEXEC | O_RDONLY | O_NONBLOCK), name)
         let inside = try f.info()
         try checkItem(inside, name)
-        guard fileToken(inside) == fileToken(s) else { throw FylSyncError("Changed while opening \(name). Compare again.") }
+        guard fileToken(inside) == fileToken(s) else { throw FylSyncError("Changed while opening \(finderPath(name)). Compare again.", itemOnly: true) }
         let forkSize = fgetxattr(f.raw,"com.apple.ResourceFork",nil,0,0,0)
         guard forkSize == 0 || (forkSize == -1 && (errno == ENOATTR || errno == ENOTSUP)) else {
-            throw FylSyncError("Cannot safely copy the resource fork of \(name).")
+            throw FylSyncError("Cannot safely copy the resource fork of \(finderPath(name)).", itemOnly: true)
         }
         return f
     }
@@ -196,12 +200,12 @@ final class Disk: Endpoint {
             }
             offset += Int64(n)
         }
-        guard try fileToken(f.info()) == fileToken(s) else { throw FylSyncError("Changed while scanning \(path). Compare again.") }
+        guard try fileToken(f.info()) == fileToken(s) else { throw FylSyncError("Changed while scanning \(finderPath(path)). Compare again.", itemOnly: true) }
         return Stamp(digest: hexDigest(hash.finalize()), size: s.st_size, token: fileToken(s))
     }
     func scan() throws -> [String:Stamp] { try scan(stopped: { false }) }
 
-    func scan(stopped: () -> Bool) throws -> [String:Stamp] {
+    func scan(stopped: () -> Bool, inventory: ScanInventory? = nil) throws -> [String:Stamp] {
         try checkRoot()
         // Reuse at most 1 MiB per scan. Every byte is still read and hashed.
         var scratch = [UInt8]()
@@ -210,7 +214,7 @@ final class Disk: Endpoint {
             guard depth < 128 else { throw FylSyncError("Folder nesting is too deep at \(prefix).") }
             let before = try directory.info()
             try checkItem(before, prefix)
-            var seen = Set<String>()
+            var seen = [String:String]()
             for component in try readNames(directory, prefix) {
                 if cancelled() || stopped() { throw CancellationError() }
                 if component.lowercased().hasPrefix(".fylsync-tmp-") {
@@ -218,18 +222,39 @@ final class Disk: Endpoint {
                 }
                 if ignoreName(component) { continue }
                 let name = prefix + component
-                var s = stat()
-                guard fstatat(directory.raw, component, &s, AT_SYMLINK_NOFOLLOW) == 0 else { throw posixFailure("Cannot inspect", name) }
-                if excludes?(name, s.st_mode & S_IFMT == S_IFDIR) == true { continue }
-                try validatePath(name)
-                guard seen.insert(foldName(component)).inserted else { throw FylSyncError("Ambiguous names at \(name).") }
-                try checkItem(s, name)
-                if s.st_mode & S_IFMT == S_IFDIR {
-                    let next = try Descriptor(openat(directory.raw, component, dirFlags), name)
-                    guard try fileID(next.info()) == fileID(s) else { throw FylSyncError("Folder changed during comparison.") }
-                    try descend(next, name + "/", depth + 1)
-                } else {
-                    result[name] = try stamp(openFile(directory, component), name, buffer: &scratch, stopped: stopped)
+                do {
+                    var s = stat()
+                    guard fstatat(directory.raw, component, &s, AT_SYMLINK_NOFOLLOW) == 0 else { throw posixFailure("Cannot inspect", name) }
+                    let kind = s.st_mode & S_IFMT
+                    let folder = kind == S_IFDIR
+                    if excludes?(name, folder) == true {
+                        if folder || excludes?(name, true) == true { continue }
+                        if kind == S_IFREG { inventory?.filteredFile(name); continue }
+                        // A link or special file may have replaced a folder
+                        // containing matching files. Never infer a deletion.
+                    }
+                    try validatePath(name)
+                    if let prior = seen.updateValue(name, forKey: foldName(component)) {
+                        guard let inventory else { throw FylSyncError("Ambiguous names at \(name).") }
+                        inventory.skip(prior, "Duplicate or case-colliding name in this folder.")
+                        inventory.skip(name, "Duplicate or case-colliding name in this folder.")
+                        continue
+                    }
+                    try checkItem(s, name)
+                    inventory?.record(name, directory: folder)
+                    if folder {
+                        guard depth < 127 else { throw FylSyncError("Folder nesting exceeds the 128-level limit.", itemOnly: true) }
+                        let next = try Descriptor(openat(directory.raw, component, dirFlags), name)
+                        guard try fileID(next.info()) == fileID(s) else { throw FylSyncError("Folder changed during comparison.") }
+                        try descend(next, name + "/", depth + 1)
+                    } else {
+                        let file = try openFile(directory, component)
+                        if inventory?.metadataOnly != true {
+                            result[name] = try stamp(file, name, buffer: &scratch, stopped: stopped)
+                        }
+                    }
+                } catch let error as FylSyncError where error.itemOnly && inventory != nil {
+                    inventory?.skip(name, error.message)
                 }
             }
             guard try fileToken(directory.info()) == fileToken(before) else { throw FylSyncError("Folder changed during comparison. Compare again.") }
@@ -600,7 +625,7 @@ extension Disk {
             try checkpoint()
             let tag = index == 1 ? " (Restored)" : " (Restored \(index))"
             var base = stem
-            while !base.isEmpty && (base + tag + suffix).utf8.count > 255 { base.removeLast() }
+            while !base.isEmpty && (base + tag + suffix).utf16.count > 255 { base.removeLast() }
             let name = base + tag + suffix
             if !occupied.contains(foldName(name)) {
                 try validatePath(prefix + name)

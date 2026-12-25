@@ -21,7 +21,7 @@ struct Exclusions {
             while i < s.count {
                 if j < p.count && p[j] == "*" { star = j; j += 1; end = i }
                 else if j + 1 < p.count && p[j] == "\\" && p[j + 1] == s[i] { j += 2; i += 1 }
-                else if j < p.count && (p[j] == "?" || p[j] == s[i]) { j += 1; i += 1 }
+                else if j < p.count && p[j] != "\\" && (p[j] == "?" || p[j] == s[i]) { j += 1; i += 1 }
                 else if star >= 0 { end += 1; i = end; j = star + 1 }
                 else { return false }
             }

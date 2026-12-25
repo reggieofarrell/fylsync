@@ -151,13 +151,13 @@ private func folder(_ url: URL) throws -> URL {
         try reject("same root") { _ = try compare(Job(name:"bad",local:remote.path,remote:remote.path,isDrive:false)) }
         let link = local.appendingPathComponent("link")
         try files.createSymbolicLink(at: link, withDestinationURL: third)
-        try reject("directory symlink") { _ = try compare(job) }
+        try check(try compare(job).issues.contains { $0.path == "link" }, "directory symlink isolated")
         try files.removeItem(at: link)
         try files.linkItem(at: local.appendingPathComponent("one"), to:link)
-        try reject("hardlink") { _ = try compare(job) }
+        try check(try compare(job).issues.contains { $0.path == "link" }, "hardlink isolated")
         try files.removeItem(at: link)
         try check(mkfifo(link.path, 0o600) == 0,"fifo fixture")
-        try reject("FIFO") { _ = try compare(job) }
+        try check(try compare(job).issues.contains { $0.path == "link" }, "FIFO isolated")
         try files.removeItem(at:link)
         try put(local,"BIG","")
         try check(truncate(local.appendingPathComponent("BIG").path,536870913) == 0,"sparse fixture")
@@ -165,10 +165,11 @@ private func folder(_ url: URL) throws -> URL {
         try files.removeItem(at: local.appendingPathComponent("BIG"))
         try put(local,"Case.wav","left")
         try put(remote,"case.wav","right")
-        try reject("cross-root case collision") { _ = try compare(job) }
+        let collision = try compare(job)
+        try check(Set(collision.issues.map(\.path)) == ["Case.wav","case.wav"] && collision.changes.isEmpty, "cross-root case collision protected")
         try files.removeItem(at: local.appendingPathComponent("Case.wav"))
         try files.removeItem(at: remote.appendingPathComponent("case.wav"))
-        for item in ["../x","../\u{301}x","x/\u{301}z","a/../x","/absolute","b//x","b/./z","a\\b","a:b","a\0b","a/.DS_Store"] {
+        for item in ["../x","../\u{301}x","x/\u{301}z","a/../x","/absolute","b//x","b/./z","a\nb","a\0b","a/.DS_Store"] {
             try reject("path traversal \(item)") { try validatePath(item) }
         }
         let fake = parent.appendingPathComponent("swapped")

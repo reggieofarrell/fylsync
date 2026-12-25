@@ -82,6 +82,9 @@ import Foundation
         let link = temp.appendingPathComponent("Alias")
         try fm.createSymbolicLink(at:link, withDestinationURL:root)
         try reject("symbolic") { try Disk(link.path, allowVolume:true, cancelled:live) }
+        let report = try SyncService.compatibility(pair,progress:quiet,cancelled:live)
+        try require(report.issues.isEmpty && report.leftCount == 1 && report.rightCount == 0, "legacy pair scan")
+        try reject("confirm") { try compare(pair) }
         let model = FylSyncModel()
         model.addOrRename(pair)
         model.compare()
@@ -145,6 +148,19 @@ import Foundation
         try attach(original)
         let restored = try SyncService.restore(restore,progress:quiet,cancelled:live)
         try require(try Data(contentsOf:restored) == initial, "vault restored on original volume")
+        let sessionPath = "_BACKUP/Documents : Pro Tools/Mix : 01.ptx"
+        let project = root.appendingPathComponent(sessionPath)
+        let backup = partner.appendingPathComponent(sessionPath)
+        try fm.createDirectory(at:project.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try initial.write(to:project)
+        let scan = try SyncService.compatibility(approved,progress:quiet,cancelled:live)
+        try require(scan.issues.isEmpty && !fm.fileExists(atPath:backup.path), "HFS+ read-only scan")
+        try apply(compare(approved))
+        try require(try Data(contentsOf:backup) == initial, "HFS+ Finder slash copy")
+        try edited.write(to:backup)
+        try apply(compare(approved))
+        try require(try Data(contentsOf:project) == edited, "HFS+ Finder slash reverse edit")
+        print("PASS – whole-drive scan without approval changes and HFS+ Finder slash round trip")
         // Force a failure in the HFS+ gap, first with an empty slot, then with
         // another writer filling it. The previous version must survive both.
         do {

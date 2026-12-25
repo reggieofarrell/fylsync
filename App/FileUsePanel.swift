@@ -23,8 +23,8 @@ struct FileUsePanel: View {
                             ForEach(groups[name, default: []].sorted { ($0.file, $0.pid) < ($1.file, $1.pid) }, id: \.self) { hit in
                                 HStack(spacing: 8) {
                                     Image(systemName: hit.writable ? "pencil" : "eye").frame(width: 14)
-                                    Text(hit.file).lineLimit(1).truncationMode(.middle)
-                                        .help(hit.file).textSelection(.enabled)
+                                    Text(finderPath(hit.file)).lineLimit(1).truncationMode(.middle)
+                                        .help(finderPath(hit.file)).textSelection(.enabled)
                                     Spacer(minLength: 0)
                                     Text(hit.writable ? "Open for writing" : "Open for reading")
                                         .foregroundStyle(.secondary).fixedSize()

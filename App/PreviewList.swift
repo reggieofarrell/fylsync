@@ -11,7 +11,7 @@ struct PreviewList: View {
         let all = ReviewCounts(plan, model.resolutions, includeUnchecked: true)
         let items = plan.changes.filter {
             filter.includes($0, resolution: $0.resolution(in: plan.job, overrides: model.resolutions))
-                && (query.isEmpty || $0.path.localizedCaseInsensitiveContains(query) || $0.moveFrom?.localizedCaseInsensitiveContains(query) == true)
+                && (query.isEmpty || $0.path.localizedCaseInsensitiveContains(query) || finderPath($0.path).localizedCaseInsensitiveContains(query) || finderPath($0.moveFrom ?? "").localizedCaseInsensitiveContains(query) || $0.moveFrom?.localizedCaseInsensitiveContains(query) == true)
         }
         let visible = Set(items.map(\.path))
         let shown = visible.subtracting(plan.skipped).count
@@ -173,24 +173,24 @@ private struct ChangeLine: View {
     var body: some View {
         let path = item.path as NSString
         HStack(spacing: 9) {
-            Toggle("Include \(item.path)", isOn: $included).toggleStyle(.checkbox).labelsHidden()
+            Toggle("Include \(finderPath(item.path))", isOn: $included).toggleStyle(.checkbox).labelsHidden()
                 .accessibilityIdentifier("fylsync.include." + item.path)
-                .help("Include \(item.path) in this sync")
+                .help("Include \(finderPath(item.path)) in this sync")
             HStack(spacing: 11) {
                 FileGlyph(name: item.path)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(path.lastPathComponent).font(.system(size: 13, weight: .medium))
+                    Text(finderPath(path.lastPathComponent)).font(.system(size: 13, weight: .medium))
                     if let previous = item.moveFrom {
-                        Text("From  " + previous).font(.system(size: 11)).foregroundStyle(.secondary)
-                        Text("To  " + item.path).font(.system(size: 11)).foregroundStyle(Color.pine)
+                        Text("From  " + finderPath(previous)).font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text("To  " + finderPath(item.path)).font(.system(size: 11)).foregroundStyle(Color.pine)
                     } else {
-                        Text(path.deletingLastPathComponent.isEmpty ? "Top level" : path.deletingLastPathComponent)
+                        Text(path.deletingLastPathComponent.isEmpty ? "Top level" : finderPath(path.deletingLastPathComponent))
                             .font(.system(size: 11.5)).foregroundStyle(.secondary)
                     }
                 }.lineLimit(1).truncationMode(.middle)
             }.frame(maxWidth: .infinity, alignment: .leading)
                 .opacity(included ? 1 : 0.56)
-                .help(item.moveFrom.map { "From  " + $0 + "\nTo  " + item.path } ?? item.path)
+                .help(item.moveFrom.map { "From  " + finderPath($0) + "\nTo  " + finderPath(item.path) } ?? finderPath(item.path))
             stamp(item.local, alignment: .trailing)
             Group {
                 if !included {

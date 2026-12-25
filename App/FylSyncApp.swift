@@ -86,6 +86,8 @@ struct FylSyncApp: App {
                     .keyboardShortcut("n").disabled(!model.idle || model.demo)
             }
             CommandMenu("Sync") {
+                Button("Compatibility Scan…") { model.scanCompatibility() }
+                    .disabled(model.job == nil || !model.idle || model.demo)
                 Button("Compare Folders") { model.compare() }
                     .keyboardShortcut("r").disabled(model.job == nil || !model.idle)
                 Button("Review and Sync…") { model.sheet = .confirm }
@@ -150,6 +152,7 @@ private struct FylSyncWindow: View {
                         Button { model.openVault() } label: { Label("Version vault", systemImage: "archivebox") }
                             .disabled(!model.idle).help("Browse and restore saved versions")
                         Menu {
+                            Button("Compatibility Scan…") { model.scanCompatibility() }
                             Button("Rename Pair…") { model.sheet = .rename }
                             Divider()
                             Button("Remove Pair…", role: .destructive) { model.confirmRemove = true }
@@ -162,6 +165,10 @@ private struct FylSyncWindow: View {
         .sheet(item: $model.sheet) { sheet in
             switch sheet {
             case .add: PairEditor(model: model)
+            case .compatibility:
+                if let report = model.compatibilityReport, let job = model.job {
+                    CompatibilityView(job: job, report: report) { model.sheet = nil }
+                }
             case .volume:
                 if let review = model.volumeReview {
                     WholeDriveWarning(job: review.job, comparing: true,
@@ -257,6 +264,10 @@ struct PairDetail: View {
                     }.font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
+                Button { model.scanCompatibility() } label: {
+                    Label("Compatibility Scan", systemImage: "checklist").labelStyle(.iconOnly)
+                }.buttonStyle(FylSyncButtonStyle()).disabled(!model.idle || model.demo)
+                    .help("Compatibility Scan — check both folders without copying files")
                 Button { model.sheet = .settings } label: {
                     Label("Sync settings", systemImage: "slider.horizontal.3").labelStyle(.iconOnly)
                 }.buttonStyle(FylSyncButtonStyle()).disabled(!model.idle).help("Sync settings (⇧⌘,)")
@@ -289,9 +300,20 @@ struct PairDetail: View {
                     Button("Retry") { model.refreshFolder() }.disabled(!model.idle)
                 }.padding(11).background(Color.ochre.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
             }
-            if let summary = model.plan?.skippedSummary, model.plan?.ignoredCount != 0 || !job.settings.exclusions.isEmpty || job.settings.inclusions?.isEmpty == false {
+            if let summary = model.plan?.summary(includeIssues: false) {
                 Label(summary, systemImage: "line.3.horizontal.decrease.circle")
                     .font(.callout).foregroundStyle(Color.ochre)
+            }
+            if let count = model.plan?.issues.count ?? model.compatibilityReport?.issues.count, count > 0, !model.busy {
+                HStack {
+                    Label("\(count) \(count == 1 ? "issue" : "issues") · Affected paths are skipped on both sides.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.ochre).font(.callout)
+                    Spacer()
+                    Button("Review Skipped…") {
+                        if model.plan != nil { model.reviewIssues() } else { model.sheet = .compatibility }
+                    }.disabled(!model.idle)
+                }
             }
             if let notice = model.plan?.interruptionNotice {
                 HStack(spacing: 13) {
@@ -358,7 +380,7 @@ struct PairDetail: View {
     }
 
     private var quietState: some View {
-        let save = model.plan?.initial == true
+        let save = model.plan?.initial == true && model.plan?.canCommit == true
         let ready = model.plan != nil || model.completed != nil
         let login = job.isDrive && (!model.connected || model.needsReconnect)
         let interrupted = model.plan?.interrupted == true
@@ -366,6 +388,7 @@ struct PairDetail: View {
         let title = model.completed?.title ?? (interrupted ? "Check the current files" : partial ? "No changes under these rules" :
             ready ? "Tracked files match" : login ? "Google Drive sync paused" : "Ready to compare")
         let detail = model.completed?.details ?? (interrupted ? "Check for missing files before saving this comparison." :
+            (model.plan?.issues.isEmpty == false) ? "Review the skipped paths above. Only compatible files participate in the comparison." :
             partial ? "Some differences are outside your current sync rules. Review Sync Settings before continuing." :
             save ? "Save this comparison to track edits and deletions next time." :
             ready ? "All tracked files match. No changes are needed." :
@@ -426,7 +449,7 @@ struct TransferReadout: View {
             progress(stats.transferred, stats.total).tint(Color.inkBlue)
             HStack {
                 Text(stats.activeFiles > 1 ? "\(stats.phase) · \(stats.activeFiles) files" : stats.phase).fontWeight(.medium)
-                Text(stats.file).truncationMode(.middle).help(stats.file)
+                Text(finderPath(stats.file)).truncationMode(.middle).help(finderPath(stats.file))
                 Spacer(minLength: 4)
                 Text(fileSize(stats.fileBytes) + " of " + fileSize(stats.fileTotal))
                     .monospacedDigit().fixedSize()

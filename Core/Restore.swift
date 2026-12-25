@@ -66,13 +66,13 @@ extension SyncService {
                 try disk.requireAbsent(plan.destination)
             }
             try checkTarget()
-            progress("Verifying the saved copy of " + item.path, 0, 0)
+            progress("Verifying the saved copy of " + finderPath(item.path), 0, 0)
             let source = try Retention.verifiedSource(item, job: job, cancelled: cancelled)
             let file = try StagedFile(source, stamp: item.stamp, cancelled: cancelled)
             var copied: Int64 = 0
             disk.onChunk = { count in
                 copied += count
-                progress("Restoring " + plan.destination, Int(copied), Int(item.stamp.size))
+                progress("Restoring " + finderPath(plan.destination), Int(copied), Int(item.stamp.size))
             }
             let installed = try disk.install(file, to: plan.destination, expected: nil, cache: home) {
                 try checkTarget()

@@ -17,7 +17,7 @@ struct VaultView: View {
 
     private var results: [VaultVersion] {
         model.vault.items.filter {
-            (!deletedOnly || $0.deleted) && (search.isEmpty || $0.path.localizedStandardContains(search))
+            (!deletedOnly || $0.deleted) && (search.isEmpty || $0.path.localizedStandardContains(search) || finderPath($0.path).localizedStandardContains(search))
         }
     }
 
@@ -134,14 +134,14 @@ struct VaultView: View {
                 FileGlyph(name: item.path)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
-                        Text(path.lastPathComponent).font(.body.weight(.medium)).truncationMode(.middle)
+                        Text(finderPath(path.lastPathComponent)).font(.body.weight(.medium)).truncationMode(.middle)
                         if item.deleted {
                             Text("Deleted").font(.caption.weight(.medium)).foregroundStyle(Color.ochre)
                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(Color.ochre.opacity(0.09), in: Capsule()).fixedSize()
                         }
                     }
-                    Text(path.deletingLastPathComponent.isEmpty ? "Top level" : path.deletingLastPathComponent)
+                    Text(path.deletingLastPathComponent.isEmpty ? "Top level" : finderPath(path.deletingLastPathComponent))
                         .font(.callout).foregroundStyle(.secondary).truncationMode(.middle)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Text(item.remote ? job.rightTitle : job.leftTitle).frame(width: 110, alignment: .leading)
@@ -153,7 +153,7 @@ struct VaultView: View {
                 .overlay(alignment: .leading) { if active { Rectangle().fill(Color.inkBlue).frame(width: 3) } }
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
-            .help(item.path + " • " + item.date.formatted(date:.complete, time:.standard))
+            .help(finderPath(item.path) + " • " + item.date.formatted(date:.complete, time:.standard))
     }
 
     @ViewBuilder private func confirmation(_ preview: RestorePlan) -> some View {
@@ -164,14 +164,14 @@ struct VaultView: View {
                 HStack(spacing: 10) {
                     FileGlyph(name: item.path)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(item.path).font(.headline).textSelection(.enabled)
+                        Text(finderPath(item.path)).font(.headline).textSelection(.enabled)
                         Text("\(item.remote ? job.rightTitle : job.leftTitle)  ·  \(item.date.formatted(date:.abbreviated, time:.standard))  ·  \(fileSize(item.stamp.size))")
                             .foregroundStyle(.secondary)
                     }
                 }
                 Divider()
                 Text("Restore to \(job.leftTitle)").font(.headline)
-                Text(preview.url.path).textSelection(.enabled).lineSpacing(3)
+                Text(finderPath(preview.url.path)).textSelection(.enabled).lineSpacing(3)
                 if preview.keepsExisting {
                     Label("That name is already taken. FylSync will save a separate copy with the name shown above.", systemImage: "doc.on.doc")
                         .foregroundStyle(Color.ochre)

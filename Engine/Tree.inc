@@ -23,6 +23,7 @@ Zstring transform(const Zstring& name, bool fold)
     if (!original) invalidTree();
     CFStringAppend(text.get(), original);
     CFRelease(original);
+    if (CFStringGetLength(text.get()) > 255) invalidTree();
     if (fold)
     {
         CFStringTrimWhitespace(text.get());
@@ -65,8 +66,7 @@ struct Names
     std::map<Zstring, Node> children;
     Names* add(const Zstring& name, bool folder)
     {
-        if (name.empty() || name == "." || name == ".." || name.size() > 255 ||
-            name.find_first_of(":\\") != Zstring::npos ||
+        if (name.empty() || name == "." || name == ".." || name.size() > 255 * 3 ||
             std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 32 || c == 127; }))
             invalidTree();
         const auto key = getUpperCase(name);
