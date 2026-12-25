@@ -39,11 +39,13 @@ private final class WorkerToken: @unchecked Sendable {
 }
 
 struct DriveTestTarget {
+    let accountID: String
     let id: String
     fileprivate let link: String
     let advanced: Bool
     let secondAccount: Bool
-    fileprivate init(id: String, link: String, advanced: Bool, secondAccount: Bool) {
+    fileprivate init(id: String, accountID: String, link: String, advanced: Bool, secondAccount: Bool) {
+        self.accountID = accountID
         self.secondAccount = secondAccount
         self.id = id
         self.advanced = advanced
@@ -84,18 +86,48 @@ final class FylSyncModel: ObservableObject {
     private var diagnosticStub: DiagnosticStub?
     func simulateDrive(_ stub: @escaping DiagnosticStub) {
         diagnosticStub = stub
-        connected = true
+        simulateAccounts([Self.fixture])
     }
     #endif
     @Published var storeError: String?
-    @Published private(set) var connected = false
+    @Published private(set) var accounts = [DriveLogin]()
+    @Published private(set) var hasLegacy = false
+    @Published private(set) var expired = Set<String>()
+    @Published var addingAccount = false
+    @Published var managedID: String? {
+        didSet { if oldValue != managedID { driveAccount = nil } }
+    }
+
+    func login(_ id: String?) -> DriveLogin? { accounts.first { $0.id == id } }
+    var connected: Bool {
+        if demo || job?.isDrive != true { return !accounts.isEmpty }
+        return login(job?.driveAccountID) != nil
+    }
+    var needsReconnect: Bool { job?.driveAccountID.map(expired.contains) ?? false }
+    var managedExpired: Bool { managedID.map(expired.contains) ?? false }
+    func chooseManagedAccount() {
+        managedID = login(job?.driveAccountID)?.id ?? login(managedID)?.id ?? accounts.first?.id
+    }
+
+    func bindAccount(_ id: String, to pair: Job) {
+        guard !demo, !busy, job == pair, pair.isDrive, pair.driveAccountID == nil,
+              login(id) != nil, let index = jobs.firstIndex(of: pair) else { return }
+        do {
+            if let expected = try SyncService.recordedAccount(pair), expected != id { throw DriveLogin.unavailable }
+            var next = library
+            next.pairs[index].driveAccountID = id
+            if save(next) { clear(); refreshFolder() }
+        } catch {
+            driveError = "Couldn’t verify this pair’s previous account. " + error.localizedDescription
+        }
+    }
     @Published private(set) var driveAccount: DriveAccount?
-    @Published private(set) var needsReconnect = false
     #if FYLSYNC_LAYOUT_TESTS
     func sampleAccount(_ account: DriveAccount?, expired: Bool = false) {
+        accounts = account.map { [$0.login] } ?? []
+        managedID = account?.id
         driveAccount = account
-        connected = account != nil
-        needsReconnect = expired
+        self.expired = expired ? Set(accounts.map { $0.id }) : []
     }
     #endif
     @Published private(set) var work: WorkStatus?
@@ -114,16 +146,23 @@ final class FylSyncModel: ObservableObject {
     @Published private(set) var folderWarning: String?
     private var lookup: WorkerToken?
     private let folderQueue = DispatchQueue(label: "FylSync.folderInfo", qos: .userInitiated)
+    typealias AccountLookup = (String, String, @escaping Cancelled) throws -> DriveChoice
     typealias Lookup = (String, @escaping Cancelled) throws -> DriveChoice
     #if FYLSYNC_TESTS
-    private var fetchFolder: Lookup?
+    static let fixture = DriveLogin(id: sha256(Data("fixture".utf8)), email: "one@example.org")
+    private var fetchFolder: AccountLookup?
+    func simulateAccounts(_ logins: [DriveLogin], lookup: AccountLookup? = nil) {
+        cancelLookup()
+        accounts = logins
+        chooseManagedAccount()
+        fetchFolder = lookup
+    }
     func simulateFolders(_ handler: @escaping Lookup) {
-        connected = true
-        fetchFolder = handler
+        simulateAccounts([Self.fixture]) { _, link, stop in try handler(link, stop) }
     }
     #else
-    private let fetchFolder: Lookup? = { link, stopped in
-        try GoogleDrive.Navigator(cancelled: stopped).resolve(link)
+    private let fetchFolder: AccountLookup? = { id, link, stopped in
+        try GoogleDrive.Navigator(accountID: id, cancelled: stopped).resolve(link)
     }
     #endif
 
@@ -160,13 +199,13 @@ final class FylSyncModel: ObservableObject {
         guard let job, job.isDrive else { driveTitle = nil; return }
         if demo { driveTitle = job.remote; return }
         driveTitle = cachedName(job)
-        guard connected, let fetchFolder else { return }
+        guard connected, let id = job.driveAccountID, let fetchFolder else { return }
         let token = WorkerToken()
         lookup = token
         checkingFolder = true
         folderQueue.async {
             if token.cancelled() { return }
-            let result = Result { try fetchFolder(job.remote, token.cancelled) }
+            let result = Result { try fetchFolder(id, job.remote, token.cancelled) }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.lookup === token, self.selected == job.id, !token.cancelled() else { return }
                 self.cancelLookup()
@@ -178,11 +217,11 @@ final class FylSyncModel: ObservableObject {
                         return
                     }
                     if let title = self.plan?.driveName, title != info.name { self.clear() }
-                    self.needsReconnect = false
+                    self.expired.remove(id)
                     self.remember(info.name, for: job)
                 case .failure(let error):
                     if self.plan != nil { self.clear() }
-                    if error is DriveReconnectRequired { self.needsReconnect = true }
+                    if error is DriveReconnectRequired { self.expired.insert(id) }
                     self.folderWarning = error.localizedDescription
                 }
             }
@@ -247,10 +286,11 @@ final class FylSyncModel: ObservableObject {
                 library.history[item.id] = [RunRecord(date: Date().addingTimeInterval(-10800),
                    title: "Sync complete", details: "6 changes", success: true)]
             }
-            connected = true
+            accounts = [DriveLogin(id: sha256(Data("demo".utf8)), email: "studio@example.org")]
         } else {
             #if !FYLSYNC_TESTS
-            connected = GoogleDrive.isConnected
+            do { (accounts, hasLegacy) = try GoogleCredential.inventory() }
+            catch { self.error = error.localizedDescription }
             #endif
             do {
                 library = try JSONDecoder().decode(Library.self, from: Data(contentsOf: file))
@@ -260,7 +300,16 @@ final class FylSyncModel: ObservableObject {
                 storeError = "FylSync couldn’t load your saved pairs. Your library has been left untouched.\n\n\(error.localizedDescription)"
             }
         }
+        if !demo && storeError == nil {
+            var next = library
+            for (i, pair) in jobs.enumerated() where pair.isDrive && pair.driveAccountID == nil {
+                // Missing or ambiguous history requires explicit confirmation.
+                next.pairs[i].driveAccountID = try? SyncService.recordedAccount(pair)
+            }
+            if next.pairs != jobs { _ = save(next) }
+        }
         select(jobs.first?.id)
+        chooseManagedAccount()
     }
 
     private func save(_ updated: Library) -> Bool {
@@ -543,33 +592,49 @@ final class FylSyncModel: ObservableObject {
 
     func loadDriveAccount() async {
         #if !FYLSYNC_TESTS
-        guard connected, !demo, !busy, driveAccount == nil else { return }
-        let account = await Task.detached { GoogleDrive.savedAccount() }.value
-        guard connected, !busy, !Task.isCancelled, driveAccount == nil else { return }
+        guard let id = managedID, !demo, !busy, driveAccount == nil else { return }
+        let account = await Task.detached { try? GoogleCredential.load(id, interactive: false).account }.value
+        guard managedID == id, !busy, !Task.isCancelled, driveAccount == nil else { return }
         driveAccount = account
         #endif
     }
 
-    func drive(_ source: DriveSignIn?) {
+    func drive(_ source: DriveSignIn?, legacy: Bool = false) {
         guard !demo, !busy else { return }
+        let id = legacy ? nil : managedID
+        if case .reconnect = source, id == nil && !legacy { return }
+        let interruptedLookup = checkingFolder
         cancelLookup()
         driveError = nil
         driveTestResult = nil
-        clear()
         run(source == nil ? "Disconnecting" : "Connecting Google Drive",
             detail: source == nil ? "Removing authorization…" : "Finish signing in with your browser.") { _, cancelled, _ -> DriveAccount? in
-            if let source { return try GoogleDrive.connect(source, cancelled: cancelled) }
+            if let source { return try GoogleDrive.connect(source, accountID: id, cancelled: cancelled) }
             try driveCheck(cancelled)
-            try GoogleDrive.disconnect()
+            guard let id else { throw DriveLogin.unavailable }
+            try GoogleCredential.remove(id)
             return nil
         } finish: { result, stopped in
             switch result {
             case .success(let account):
-                self.driveAccount = account
-                self.connected = account != nil
-                self.needsReconnect = false
-                self.refreshFolder()
+                if let account {
+                    self.accounts.removeAll { $0.id == account.id }
+                    self.accounts.append(account.login)
+                    self.managedID = account.id
+                    self.driveAccount = account
+                    self.expired.remove(account.id)
+                    if legacy { self.hasLegacy = false }
+                } else if let id {
+                    self.accounts.removeAll { $0.id == id }
+                    self.expired.remove(id)
+                    self.chooseManagedAccount()
+                }
+                self.addingAccount = false
+                let affectsPair = self.job?.isDrive == true && self.job?.driveAccountID == (account?.id ?? id)
+                if affectsPair { self.clear() }
+                if affectsPair || interruptedLookup { self.refreshFolder() }
             case .failure(let failure):
+                if interruptedLookup { self.refreshFolder() }
                 self.driveError = stopped ? "Connection cancelled." : failure.localizedDescription
             }
         }
@@ -578,7 +643,7 @@ final class FylSyncModel: ObservableObject {
     // The test target is ephemeral and must come from the dedicated text field.
     // A saved project folder is never an eligible diagnostic target.
     func prepareDriveTest(_ input: String, advanced: Bool = false, secondAccount: Bool = false) -> DriveTestTarget? {
-        guard !demo, connected, !busy, sheet == .drive, advanced || !secondAccount else { return nil }
+        guard !demo, let accountID = login(managedID)?.id, !busy, sheet == .drive, advanced || !secondAccount else { return nil }
         driveTestResult = nil
         driveError = nil
         do {
@@ -587,7 +652,7 @@ final class FylSyncModel: ObservableObject {
             guard !jobs.contains(where: { $0.isDrive && (try? GoogleDrive.folderID(from: $0.remote)) == id }) else {
                 throw FylSyncError("This folder belongs to a saved pair. Create a separate empty folder for the test.")
             }
-            return DriveTestTarget(id: id, link: link, advanced: advanced, secondAccount: secondAccount)
+            return DriveTestTarget(id: id, accountID: accountID, link: link, advanced: advanced, secondAccount: secondAccount)
         } catch {
             driveTestResult = DriveTestResult(succeeded: false, message: error.localizedDescription)
             return nil
@@ -596,7 +661,7 @@ final class FylSyncModel: ObservableObject {
 
     func runConfirmedDriveTest(_ target: DriveTestTarget) {
         guard let approved = prepareDriveTest(target.link, advanced: target.advanced, secondAccount: target.secondAccount),
-              approved.id == target.id else { return }
+              approved.id == target.id, approved.accountID == target.accountID else { return }
         #if FYLSYNC_TESTS
         guard let stub = diagnosticStub else { return }
         #endif
@@ -604,9 +669,9 @@ final class FylSyncModel: ObservableObject {
             #if FYLSYNC_TESTS
             try stub(approved.link, approved.advanced, approved.secondAccount, progress, cancelled)
             #else
-            let remote = try GoogleDrive(folder: approved.link, cancelled: cancelled)
+            let remote = try GoogleDrive(folder: approved.link, accountID: approved.accountID, cancelled: cancelled)
             if approved.advanced {
-                let peer = approved.secondAccount ? try remote.diagnosticPeer(folder: approved.link, cancelled: cancelled) : nil
+                let peer = approved.secondAccount ? try remote.diagnosticPeer(folder: approved.link, accountID: approved.accountID, cancelled: cancelled) : nil
                 try remote.runTransferDiagnostic(peer: peer, progress: progress)
             } else { try remote.runDiagnostic(progress: progress) }
             #endif
@@ -633,6 +698,7 @@ final class FylSyncModel: ObservableObject {
                             execute: @escaping (@escaping Report, @escaping Cancelled, @escaping StatisticsCallback) throws -> Value,
                             finish: @escaping @MainActor (Result<Value, Error>, Bool) -> Void) {
         let token = WorkerToken()
+        let operationAccount = sheet == .drive ? managedID : job?.driveAccountID
         worker = token
         runWarning = nil
         work = WorkStatus(operation: operation, detail: detail)
@@ -659,7 +725,7 @@ final class FylSyncModel: ObservableObject {
             DispatchQueue.main.async { [self] in
                 worker = nil
                 work = nil
-                if case .failure(let error) = result, error is DriveReconnectRequired { needsReconnect = true }
+                if case .failure(let error) = result, error is DriveReconnectRequired, let operationAccount { expired.insert(operationAccount) }
                 finish(result, token.cancelled())
             }
         }

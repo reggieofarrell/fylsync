@@ -177,14 +177,19 @@ final class GoogleDrive: Endpoint {
         try DriveFolder(value).id
     }
 
-    convenience init(folder: String, cancelled: @escaping Cancelled = { false }) throws {
-        try self.init(folder: folder, transport: DriveHTTP(), access: driveTokenProvider(cancelled: cancelled),
+    convenience init(folder: String, accountID: String, cancelled: @escaping Cancelled = { false }) throws {
+        try self.init(folder: folder, transport: DriveHTTP(), access: driveTokenProvider(accountID: accountID, cancelled: cancelled),
                       cancelled: cancelled)
+        try requireAccount(accountID)
     }
 
     convenience init(folder: String, transport: DriveTransport, access: @escaping () throws -> String,
                      cancelled: @escaping Cancelled = { false }) throws {
         try self.init(root: DriveFolder(folder), transport: transport, access: access, cancelled: cancelled)
+    }
+
+    func requireAccount(_ id: String) throws {
+        guard DriveLogin.valid(id), identity.hasPrefix("drive:" + id + ":") else { throw DriveLogin.unavailable }
     }
 
     private var myDriveID = ""
@@ -1092,8 +1097,9 @@ extension GoogleDrive {
         private let api: GoogleDrive
         private static let fields = GoogleDrive.fields + ",modifiedDate,owners(displayName)"
 
-        convenience init(cancelled: @escaping Cancelled) throws {
-            try self.init(transport: DriveHTTP(), access: driveTokenProvider(cancelled: cancelled), cancelled: cancelled)
+        convenience init(accountID: String, cancelled: @escaping Cancelled) throws {
+            try self.init(transport: DriveHTTP(), access: driveTokenProvider(accountID: accountID, cancelled: cancelled), cancelled: cancelled)
+            try api.requireAccount(accountID)
         }
 
         init(transport: DriveTransport, access: @escaping () throws -> String,

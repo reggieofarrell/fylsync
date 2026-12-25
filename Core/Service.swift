@@ -175,6 +175,36 @@ enum SyncService {
         return VaultLocation(path: disk.path, identity: disk.identity)
     }
 
+    // Before the first account-aware release, the exact Drive account was
+    // already recorded in both the signed baseline and any pending sync.
+    static func recordedAccount(_ job: Job, storage: URL = home) throws -> String? {
+        guard job.isDrive else { return nil }
+        let folder = try GoogleDrive.folderID(from: job.remote)
+        var ids = Set<String>()
+        for suffix in [".state.json", ".pending.json"] {
+            let url = storage.appendingPathComponent(job.id.uuidString + suffix)
+            var st = stat()
+            if lstat(url.path, &st) != 0 && errno == ENOENT { continue }
+            guard st.st_mode & S_IFMT == S_IFREG && st.st_nlink == 1 else { throw DriveLogin.unavailable }
+            let bytes = try Data(contentsOf: url)
+            let right: String
+            if suffix == ".state.json" {
+                let state = try JSONDecoder().decode(SignedState.self, from: bytes)
+                guard state.body.job == job.id, try sha256(encode(state.body)) == state.checksum else { throw DriveLogin.unavailable }
+                right = state.body.right
+            } else {
+                let pending = try JSONDecoder().decode(SavedPending.self, from: bytes)
+                guard pending.value.job == job.id, try sha256(encode(pending.value)) == pending.checksum else { throw DriveLogin.unavailable }
+                right = pending.value.rightID
+            }
+            let parts = right.components(separatedBy: ":")
+            guard parts.count == 3, parts[0] == "drive", parts[2] == folder, DriveLogin.valid(parts[1]) else { throw DriveLogin.unavailable }
+            ids.insert(parts[1])
+        }
+        guard ids.count <= 1 else { throw DriveLogin.unavailable }
+        return ids.first
+    }
+
     static func checkSeparation(_ jobs: [Job]) throws {
         let roots = jobs.flatMap { $0.isDrive ? [$0.local] : [$0.local, $0.remote] }
         for location in jobs.compactMap({ $0.settings.vaultLocation }) {
@@ -211,7 +241,10 @@ enum SyncService {
         let a = try Disk(j.local, cancelled: cancelled)
         let appRoot = home.resolvingSymlinksInPath().path
         guard !overlaps(a.path, appRoot) else { throw FylSyncError("Choose a folder separate from FylSync’s data.") }
-        if j.isDrive { return (a, try GoogleDrive(folder: j.remote, cancelled: cancelled)) }
+        if j.isDrive {
+            guard let id = j.driveAccountID else { throw DriveLogin.unavailable }
+            return (a, try GoogleDrive(folder: j.remote, accountID: id, cancelled: cancelled))
+        }
         let b = try Disk(j.remote, cancelled: cancelled)
         guard !overlaps(a.path, b.path), !overlaps(b.path, appRoot), a.identity != b.identity else {
             throw FylSyncError("Choose two separate folders. Neither can contain the other or FylSync’s data.")
@@ -275,10 +308,49 @@ struct Session {
         }
         try drive.verifyDisappearance(of: path, previousToken: token, previousDigest: digest, current: right)
     }
+    // Only the background worker writes this value. The caller always joins
+    // before reading it, including when the Drive request throws.
+    private final class LocalScan: @unchecked Sendable {
+        private let lock = NSLock()
+        private var aborted = false
+        func abort() { lock.withLock { aborted = true } }
+        func stopped() -> Bool { lock.withLock { aborted } }
+        var result: Result<[String:Stamp],Error>?
+    }
+
+    private func scanPair(verifying: Bool = false) throws -> ([String:Stamp], [String:Stamp]) {
+        let local = verifying ? "Verifying local files" : "Checking this Mac"
+        let remote = verifying ? "Verifying the second folder" : "Checking the second folder"
+        guard job.isDrive, a is Disk, b is GoogleDrive else {
+            return try (scan(a, local), scan(b, remote))
+        }
+        try checkpoint()
+        progress(local, 0, 0)
+        let task = LocalScan()
+        let group = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: group) {
+            task.result = Result { try self.validatedScan(self.a, local, stopped: task.stopped) }
+        }
+        // All progress and Drive activity stays on the session's own queue.
+        let right = Result { try scan(b, verifying ? "Verifying Google Drive" : "Checking Google Drive") }
+        if case .failure = right { task.abort() }
+        group.wait()
+        try checkpoint()
+        let remoteFiles = try right.get()
+        guard let left = task.result else { throw FylSyncError("Local scan did not finish.") }
+        return try (left.get(), remoteFiles)
+    }
+
     private func scan(_ endpoint: Endpoint, _ title: String) throws -> [String:Stamp] {
         try checkpoint()
         progress(title,0,0)
-        let files = try endpoint.scan()
+        return try validatedScan(endpoint, title)
+    }
+    private func validatedScan(_ endpoint: Endpoint, _ title: String,
+                               stopped: () -> Bool = { false }) throws -> [String:Stamp] {
+        let files: [String:Stamp]
+        if let disk = endpoint as? Disk { files = try disk.scan(stopped: stopped) }
+        else { files = try endpoint.scan() }
         guard files.values.allSatisfy({ isHash($0.digest) && !$0.token.isEmpty && $0.size >= 0 }) else {
             throw FylSyncError("Invalid or incomplete file metadata in \(title).")
         }
@@ -289,11 +361,16 @@ struct Session {
         try checkpoint()
         guard !a.identity.isEmpty, !b.identity.isEmpty, a.identity != b.identity else { throw FylSyncError("The two folders must have separate identities.") }
         try job.settings.validate()
+        if let id = job.driveAccountID {
+            guard job.isDrive, b.identity == "drive:" + id + ":" + (try GoogleDrive.folderID(from: job.remote)) else {
+                throw DriveLogin.unavailable
+            }
+        }
         let base = try baseline()
         let old = (base?.files ?? [:]).filter { !exclusions.excludes($0.key, false) }
         let uncertain = Set(base?.uncertain ?? [])
         let stopped = try pending(base)
-        let left = try scan(a,"Checking this Mac"), right = try scan(b,job.isDrive ? "Checking Google Drive" : "Checking the second folder")
+        let (left, right) = try scanPair()
         try checkpoint()
         progress("Comparing file content",0,0)
         let all = Set(old.keys).union(left.keys).union(right.keys)
@@ -665,7 +742,7 @@ struct Session {
                 })
                 cursor = end
             }
-            let l = try scan(a, "Verifying local files"), r = try scan(b, "Verifying the second folder")
+            let (l, r) = try scanPair(verifying: true)
             guard affected.allSatisfy({ left[$0] == right[$0] }), l.mapValues(\.digest) == left, r.mapValues(\.digest) == right else {
                 throw FylSyncError("Final verification found a difference. Compare again before continuing.")
             }

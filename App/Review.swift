@@ -83,6 +83,7 @@ extension Plan {
         var parts: [String] = []
         if !skipped.isEmpty { parts.append("\(skipped.count) unchecked") }
         if ignoredCount > 0 { parts.append("\(ignoredCount) skipped by sync rules") }
+        if let includes = job.settings.inclusions, !includes.isEmpty { parts.append("\(includes.count) include patterns active") }
         if !job.settings.exclusions.isEmpty { parts.append("\(job.settings.exclusions.count) exclusion rules active") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -140,8 +141,26 @@ struct WriteSize {
     }
 }
 
+enum ReviewFilter: String, CaseIterable {
+    case all = "All", leftOnly = "Left only", rightOnly = "Right only", conflict = "Conflicts", overwrite = "Replacements", delete = "Deletions", move = "Moves"
+
+    func includes(_ change: Change, resolution: Resolution) -> Bool {
+        let action = change.effective(resolution)
+        switch self {
+        case .all: return true
+        case .leftOnly: return change.moveFrom == nil && change.local != nil && change.remote == nil
+        case .rightOnly: return change.moveFrom == nil && change.remote != nil && change.local == nil
+        case .conflict: return change.action == .conflict
+        case .move: return change.moveFrom != nil
+        case .overwrite: return change.moveFrom == nil && ((action == .upload && change.remote != nil) || (action == .download && change.local != nil))
+        case .delete: return action == .deleteLocal || action == .deleteRemote
+        }
+    }
+}
+
 struct ReviewCounts {
     var leftSize = WriteSize(), rightSize = WriteSize()
+    var leftOnly = 0, rightOnly = 0
     var toLeft = 0, toRight = 0
     var deleteLeft = 0, deleteRight = 0
     var replaceLeft = 0, replaceRight = 0
@@ -159,6 +178,8 @@ struct ReviewCounts {
                 if item.action == .upload { moveRight += 1 } else { moveLeft += 1 }
                 continue
             }
+            if item.local != nil && item.remote == nil { leftOnly += 1 }
+            if item.remote != nil && item.local == nil { rightOnly += 1 }
             let choice = resolutions[item.path] ?? .keepBoth
             if item.action == .conflict {
                 conflicts += 1

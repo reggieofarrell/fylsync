@@ -125,6 +125,12 @@ struct ModelTests {
         ]
         let plan = Plan(job: DemoLibrary.studio, changes: edits, local: [:], remote: [:], token: "", initial: false)
         let both = ReviewCounts(plan, [:])
+        try check(both.leftOnly == 1 && both.rightOnly == 2,"count single-sided files")
+        try check(edits.filter { ReviewFilter.leftOnly.includes($0, resolution: .keepBoth) }.map { $0.path } == ["B"],"left only includes deletion")
+        try check(edits.filter { ReviewFilter.rightOnly.includes($0, resolution: .keepLocal) }.map { $0.path } == ["C","E"],"right only includes conflict")
+        var move = edits[2]
+        move.moveFrom = "old"
+        try check(!ReviewFilter.rightOnly.includes(move, resolution: .keepBoth),"rename is not a one-sided file")
         try check(both.leftSize.bytes == 7_000_000_000 && both.rightSize.bytes == 17_000_000_000,
                   "keep both counts siblings on each side and includes restored files")
         let chosen = ReviewCounts(plan, ["A":.keepRemote, "E":.keepLocal])
@@ -287,7 +293,56 @@ struct ModelTests {
         model.remove()
     }
 
+    static func testUpdates() async throws {
+        let suite = "org.fylsync.tests." + UUID().uuidString
+        let store = UserDefaults(suiteName: suite)!
+        defer { store.removePersistentDomain(forName: suite) }
+        func release(_ tag: String, draft: Bool = false, preview: Bool = false, url: String? = nil) -> FylSyncRelease {
+            let file = "FylSync-" + tag.dropFirst() + ".dmg"
+            return FylSyncRelease(tag_name: tag, prerelease: preview, draft: draft, assets: [
+                .init(name: file, browser_download_url: url ?? FylSyncRelease.releases + "/download/" + tag + "/" + file)
+            ])
+        }
+        for bad in [release("v1.0.0",draft:true),release("v1.0.0",preview:true),release("v1.0.0",url:"https://example.org"),
+                    release("v2.0"),release("v02.0.0"),release("v0.9.0/../main"),release("v1.0.0-beta"),release("v-1.0.0")] {
+            try check((try? bad.newer(than:"0.9.0")) == nil,"reject untrusted update")
+        }
+        let newer = release("v0.10.0")
+        try check(try newer.newer(than:"0.9.9") == "0.10.0","numeric order")
+        try check(try newer.newer(than:"0.10.0") == nil && newer.newer(than:"1.0.0") == nil,"no downgrade")
+        var calls = 0
+        var offline = false
+        let checker = UpdateChecker(defaults:store, installed:"0.9.0") {
+            calls += 1
+            if offline { throw URLError(.notConnectedToInternet) }
+            return newer
+        }
+        let now = Date()
+        checker.automatic = false
+        await checker.check(now:now)
+        try check(calls == 0 && !UpdateChecker(defaults:store).automatic,"opt out persists")
+        checker.automatic = true
+        await checker.check(now:now)
+        try check(calls == 1 && checker.notice?.page?.absoluteString == FylSyncRelease.releases + "/tag/v0.10.0","update notice")
+        checker.notice = nil
+        await checker.check(now:now.addingTimeInterval(86399))
+        try check(calls == 1,"daily limit")
+        await checker.check(now:now.addingTimeInterval(86400))
+        try check(calls == 2 && checker.notice == nil,"do not repeat release notice")
+        checker.automatic = false
+        await checker.check(manual:true)
+        try check(calls == 3 && checker.notice != nil,"manual override")
+        checker.notice = nil
+        offline = true
+        checker.automatic = true
+        await checker.check(now:now.addingTimeInterval(90000))
+        try check(calls == 4 && checker.notice == nil,"quiet automatic failure")
+        await checker.check(manual:true)
+        try check(calls == 5 && checker.notice?.page?.absoluteString == FylSyncRelease.releases,"manual error")
+    }
+
     static func main() async throws {
+        try await testUpdates()
         if CommandLine.arguments.contains("--hold-file") { FileHolder.serve() }
         try testWriteSizes()
         let parent = SyncService.home.deletingLastPathComponent()

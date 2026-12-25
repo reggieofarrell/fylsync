@@ -44,6 +44,29 @@ import Darwin
         @discardableResult func apply(_ p:Plan, _ choices:[String:Resolution] = [:]) throws -> URL {
             try SyncService.apply(p,resolutions:choices,progress:quiet,cancelled:{false})
         }
+        var filtered = try pair()
+        try put(filtered.local,"Songs/Deep/Take1.WAV","audio")
+        try put(filtered.local,"Songs/Deep/Take2.wav","skipped")
+        try put(filtered.remote,"Songs/Deep/info","notes")
+        try put(filtered.remote,"Export/render","render")
+        filtered.settings.inclusions = ["Songs/**/take?.wav","/Export/"]
+        filtered.settings.exclusions = ["Take2.*"]
+        for invalid in ["","/","//","../foo","a**","a//b"] {
+            var invalidRule = filtered.settings
+            invalidRule.inclusions = [invalid]
+            try reject { try invalidRule.validate() }
+        }
+        try expect(try JSONDecoder().decode(Job.self,from:JSONEncoder().encode(filtered)) == filtered,"filter persistence")
+        let firstPass = try plan(filtered)
+        try expect(Set(firstPass.changes.map { $0.path }) == ["Songs/Deep/Take1.WAV","Export/render"],"include both directions and exclude wins")
+        try apply(firstPass)
+        filtered.settings.inclusions = ["*.txt"]
+        try fm.removeItem(at:url(filtered.local,"Songs/Deep/Take1.WAV"))
+        try put(filtered.local,"read.txt","info")
+        try apply(plan(filtered))
+        try expect(read(filtered.remote,"Songs/Deep/Take1.WAV") == "audio","hidden deletion protected")
+        filtered.settings.inclusions = ["*.wav"]
+        try expect(try plan(filtered).changes.first?.action == .deleteRemote,"history preserved on widening filter")
         var job = try pair()
         var legacy = try JSONSerialization.jsonObject(with:JSONEncoder().encode(job)) as! [String:Any]
         legacy["settings"] = nil

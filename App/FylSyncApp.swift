@@ -38,6 +38,7 @@ private final class FylSyncDelegate: NSObject, NSApplicationDelegate {
 struct FylSyncApp: App {
     @NSApplicationDelegateAdaptor(FylSyncDelegate.self) private var delegate
     @StateObject private var model = FylSyncModel()
+    @StateObject private var updates = UpdateChecker()
 
     init() {
         if CommandLine.arguments.dropFirst().elementsEqual(["--self-test"]) {
@@ -53,12 +54,33 @@ struct FylSyncApp: App {
         Window("FylSync", id: "fylsync") {
             FylSyncWindow(model: model)
                 .onAppear { delegate.model = model }
+                .task(id: updates.automatic) {
+                    guard !model.demo, updates.automatic else { return }
+                    while !Task.isCancelled {
+                        if model.idle { await updates.check { model.idle } }
+                        do { try await Task.sleep(for: .seconds(900)) } catch { return }
+                    }
+                }
+                .alert(item: $updates.notice) { notice in
+                    if let url = notice.page {
+                        return Alert(title: Text(notice.title), message: Text(notice.detail),
+                                     primaryButton: .default(Text("View on GitHub")) { NSWorkspace.shared.open(url) },
+                                     secondaryButton: .cancel(Text("Later")))
+                    }
+                    return Alert(title: Text(notice.title), message: Text(notice.detail), dismissButton: .default(Text("OK")))
+                }
                 .windowDismissBehavior(model.busy ? .disabled : .automatic)
         }
         .defaultSize(width: 1140, height: 752)
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button(updates.checking ? "Checking for Updates…" : "Check for Updates…") {
+                    Task { await updates.check(manual: true) }
+                }.disabled(model.demo || !model.idle || updates.checking)
+                Toggle("Automatically Check for Updates", isOn: $updates.automatic).disabled(model.demo)
+            }
             CommandGroup(replacing: .newItem) {
                 Button("New Folder Pair…") { model.sheet = .add }
                     .keyboardShortcut("n").disabled(!model.idle || model.demo)
@@ -200,7 +222,7 @@ private struct FylSyncWindow: View {
                         Text("Google Drive").font(.system(size: 13, weight: .medium))
                         HStack(spacing: 5) {
                             Circle().fill(model.needsReconnect ? Color.ochre : model.connected ? Color.pine : .secondary).frame(width: 6, height: 6)
-                            Text(model.needsReconnect ? "Reconnect" : model.connected ? "Connected" : "Set up").font(.caption).foregroundStyle(.secondary)
+                            Text(model.needsReconnect ? "Reconnect" : model.accounts.count > 1 ? "\(model.accounts.count) accounts" : !model.accounts.isEmpty ? "Connected" : "Set up").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()
@@ -261,7 +283,7 @@ struct PairDetail: View {
                     Button("Retry") { model.refreshFolder() }.disabled(!model.idle)
                 }.padding(11).background(Color.ochre.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
             }
-            if let summary = model.plan?.skippedSummary, model.plan?.ignoredCount != 0 || !job.settings.exclusions.isEmpty {
+            if let summary = model.plan?.skippedSummary, model.plan?.ignoredCount != 0 || !job.settings.exclusions.isEmpty || job.settings.inclusions?.isEmpty == false {
                 Label(summary, systemImage: "line.3.horizontal.decrease.circle")
                     .font(.callout).foregroundStyle(Color.ochre)
             }
@@ -319,6 +341,9 @@ struct PairDetail: View {
                         Text("Cached").font(.caption).foregroundStyle(Color.ochre)
                     }
                 }
+                if drive, let account = model.login(job.driveAccountID) {
+                    Text(account.title).font(.caption).foregroundStyle(.secondary).truncationMode(.middle).help(account.title)
+                }
                 FolderLink(pair: job, left: left, path: path, demo: model.demo)
                     .font(.callout)
             }.lineLimit(1)
@@ -329,16 +354,16 @@ struct PairDetail: View {
     private var quietState: some View {
         let save = model.plan?.initial == true
         let ready = model.plan != nil || model.completed != nil
-        let login = job.isDrive && !model.connected
+        let login = job.isDrive && (!model.connected || model.needsReconnect)
         let interrupted = model.plan?.interrupted == true
         let partial = model.plan?.isPartial == true || model.completed?.partial == true
         let title = model.completed?.title ?? (interrupted ? "Check the current files" : partial ? "No changes under these rules" :
-            ready ? "Tracked files match" : login ? "Connect Google Drive" : "Ready to compare")
+            ready ? "Tracked files match" : login ? "Google Drive sync paused" : "Ready to compare")
         let detail = model.completed?.details ?? (interrupted ? "Check for missing files before saving this comparison." :
             partial ? "Some differences are outside your current sync rules. Review Sync Settings before continuing." :
             save ? "Save this comparison to track edits and deletions next time." :
             ready ? "All tracked files match. No changes are needed." :
-            login ? "Connect your Google account to compare this folder pair." :
+            login ? (job.driveAccountID == nil ? "Confirm the Google account for this folder pair." : "Reconnect the original Google account for this pair. Other accounts can’t be used in its place.") :
             "Finish syncing on your other Mac first. Compare to see what will change in each folder.")
         return VStack(spacing: 13) {
             Image(systemName: interrupted ? "clock.badge.exclamationmark" : ready ? "checkmark.circle" : login ? "cloud" : "doc.text.magnifyingglass")

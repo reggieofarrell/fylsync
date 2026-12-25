@@ -1,20 +1,5 @@
 import SwiftUI
 
-private enum ReviewFilter: String, CaseIterable {
-    case all = "All", conflict = "Conflicts", overwrite = "Replacements", delete = "Deletions", move = "Moves"
-
-    func includes(_ change: Change, resolution: Resolution) -> Bool {
-        let action = change.effective(resolution)
-        switch self {
-        case .all: return true
-        case .conflict: return change.action == .conflict
-        case .move: return change.moveFrom != nil
-        case .overwrite: return change.moveFrom == nil && ((action == .upload && change.remote != nil) || (action == .download && change.local != nil))
-        case .delete: return action == .deleteLocal || action == .deleteRemote
-        }
-    }
-}
-
 struct PreviewList: View {
     @ObservedObject var model: FylSyncModel
     let plan: Plan
@@ -134,6 +119,8 @@ struct PreviewList: View {
     private func label(for item: ReviewFilter, counts: ReviewCounts) -> String {
         switch item {
         case .all: return "All"
+        case .leftOnly: return (plan.job.isDrive ? "Mac only" : "Left only") + " \(counts.leftOnly)"
+        case .rightOnly: return (plan.job.isDrive ? "Drive only" : "Right only") + " \(counts.rightOnly)"
         case .move: return "Moves \(counts.moves)"
         case .conflict: return "Conflicts \(counts.conflicts)"
         case .overwrite: return "Replacements \(counts.replaces)"

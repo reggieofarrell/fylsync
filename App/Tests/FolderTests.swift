@@ -211,13 +211,18 @@ private final class FakeBrowser: FolderBrowsing {
         try check(!picker.busy && picker.verifiedInput == nil,"cancel")
         picker.check("bad url")
         try check(picker.error != nil && !picker.busy,"invalid input")
+        picker.check("slow")
+        picker.useAccount(FylSyncModel.fixture.id)
+        try await Task.sleep(nanoseconds:150_000_000)
+        try check(picker.checked == nil && picker.verifiedInput == nil && picker.rows.isEmpty &&
+                  picker.choice == nil && !picker.busy && picker.error == nil,"account change discards previous browser results")
     }
     static func migration() async throws {
         let dir = SyncService.home
         precondition(dir.deletingLastPathComponent().lastPathComponent.hasPrefix("FylSync-folders-"))
         let model = FylSyncModel(demo:false)
-        let a = Job(name:"Custom name",local:"/tmp/a",remote:"https://drive.google.com/drive/folders/a?resourcekey=secret",isDrive:true)
-        let b = Job(name:"Other",local:"/tmp/b",remote:"b",isDrive:true)
+        let a = Job(name:"Custom name",local:"/tmp/a",remote:"https://drive.google.com/drive/folders/a?resourcekey=secret",isDrive:true,driveAccountID:FylSyncModel.fixture.id)
+        let b = Job(name:"Other",local:"/tmp/b",remote:"b",isDrive:true,driveAccountID:FylSyncModel.fixture.id)
         model.addOrRename(a)
         model.addOrRename(b)
         let lib = dir.appendingPathComponent("library.json")
@@ -272,11 +277,46 @@ private final class FakeBrowser: FolderBrowsing {
         try await settle { restarted.checkingFolder }
         try check(!FileManager.default.fileExists(atPath:dir.appendingPathComponent(b.id.uuidString+".folder.json").path),"removed pair cache")
     }
+    @MainActor static func accounts() async throws {
+        let first = FylSyncModel.fixture
+        let second = DriveLogin(id: sha256(Data("second".utf8)), email: "two@example.org")
+        let one = Job(name:"One",local:"/tmp/one",remote:"shared",isDrive:true,driveAccountID:first.id)
+        let two = Job(name:"Two",local:"/tmp/two",remote:"shared",isDrive:true,driveAccountID:second.id)
+        let legacy = Job(name:"Unbound",local:"/tmp/old",remote:"shared",isDrive:true)
+        let model = FylSyncModel(demo:false)
+        model.addOrRename(one)
+        model.addOrRename(two)
+        model.addOrRename(legacy)
+        let restarted = FylSyncModel(demo:false)
+        restarted.simulateAccounts([second,first]) { id, link, _ in
+            if id == first.id { throw DriveReconnectRequired() }
+            return DriveChoice(id:link,name:id == second.id ? "Second" : "Wrong")
+        }
+        restarted.select(one.id)
+        try await settle { restarted.checkingFolder }
+        try check(restarted.needsReconnect && restarted.job == one,"only first expired")
+        restarted.select(two.id)
+        try await settle { restarted.checkingFolder }
+        try check(!restarted.needsReconnect && restarted.job == two && restarted.driveTitle == "Second","pair chooses account after restart")
+        restarted.simulateAccounts([second])
+        restarted.select(one.id)
+        try check(!restarted.connected && !restarted.checkingFolder,"removed account pauses pair")
+        restarted.bindAccount(second.id,to:one)
+        try check(restarted.job == one,"no reassignment of an existing pair")
+        restarted.select(legacy.id)
+        try check(!restarted.connected && restarted.job == legacy,"no silent default account")
+        restarted.bindAccount(second.id,to:legacy)
+        try check(restarted.connected && restarted.job?.driveAccountID == second.id,"confirmed association")
+        let again = FylSyncModel(demo:false)
+        try check(again.jobs.last?.driveAccountID == second.id,"confirmed association survives restart")
+    }
+
     static func main() async {
         do {
             try api()
             try await picker()
             try await migration()
+            try await accounts()
             print("PASS – \(assertions) Drive folder API, picker, migration and refresh checks")
         } catch { print(error.localizedDescription); exit(1) }
     }

@@ -49,11 +49,17 @@ struct Exclusions {
         }
     }
     private let patterns: [Pattern]
-    init(_ settings: SyncSettings) { patterns = settings.exclusions.map(Pattern.init) }
+    private let included: [Pattern]
+    init(_ settings: SyncSettings) {
+        patterns = settings.exclusions.map(Pattern.init)
+        included = (settings.inclusions ?? []).map(Pattern.init)
+    }
     func excludes(_ path: String, _ directory: Bool) -> Bool {
-        if patterns.isEmpty { return false }
+        if patterns.isEmpty && (directory || included.isEmpty) { return false }
         let parts = foldName(path).split(separator: "/").map(String.init)
-        return patterns.contains { $0.contains(parts, folder: directory) }
+        // Never prune a parent just because only a descendant was requested.
+        if patterns.contains(where: { $0.contains(parts, folder: directory) }) { return true }
+        return !directory && !included.isEmpty && !included.contains { $0.contains(parts, folder: false) }
     }
 }
 

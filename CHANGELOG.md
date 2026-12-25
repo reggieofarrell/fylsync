@@ -2,6 +2,16 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.9.0 — 2026-12-24 (build 15)
+
+- Connect multiple Google accounts through Personal mode. Each account has its own Keychain entry. Choose the account for each Drive folder pair and see its email when reviewing a sync.
+- Recover existing account associations from verified sync history or the pending transfer record. Pairs without a confirmed account pause for confirmation. Disconnecting one account leaves the others available.
+- Check GitHub for a new release automatically once a day while FylSync is open. Use the FylSync menu to check manually or disable automatic checks. Downloads and installation stay manual.
+- Publish a universal Mac disk image, corresponding source and SHA-256 checksums with each release.
+- Filter the comparison to show files present on only one side, including proposed deletions and conflicts.
+- Add per-pair include patterns to Sync Settings → Filters. Exclusions take priority. Hidden paths keep their previous sync history.
+- Scan local files while listing Drive and reuse the local hashing buffer during each scan. Both snapshots must pass verification before sync can proceed.
+
 ## 0.8.1 — 2026-12-24 (build 14)
 
 - All new Google Drive connections now start in the Personal mode wizard. FylSync ignores preconfigured client files and leaves them in place.

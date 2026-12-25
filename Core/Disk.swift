@@ -129,12 +129,20 @@ final class Disk: Endpoint {
     }
     private func stamp(_ f: Descriptor, _ path: String, allowCancel: Bool = true,
                        on volume: dev_t? = nil, copyingTo output: Descriptor? = nil) throws -> Stamp {
+        var buffer = [UInt8]()
+        return try stamp(f, path, buffer: &buffer, allowCancel: allowCancel, on: volume, copyingTo: output)
+    }
+
+    private func stamp(_ f: Descriptor, _ path: String, buffer: inout [UInt8], allowCancel: Bool = true,
+                       on volume: dev_t? = nil, copyingTo output: Descriptor? = nil,
+                       stopped: () -> Bool = { false }) throws -> Stamp {
         let s = try f.info()
         try checkItem(s, path, on: volume)
         var hash = SHA256(), offset: off_t = 0
-        var buffer = [UInt8](repeating: 0, count: min(1024 * 1024, max(1, Int(s.st_size))))
+        let capacity = min(1024 * 1024, max(1, Int(s.st_size)))
+        if buffer.count < capacity { buffer = [UInt8](repeating: 0, count: capacity) }
         while offset < s.st_size {
-            if allowCancel && cancelled() { throw CancellationError() }
+            if allowCancel && (cancelled() || stopped()) { throw CancellationError() }
             let count = min(buffer.count, Int(s.st_size - offset))
             let n = pread(f.raw, &buffer, count, offset)
             if n < 0 && errno == EINTR { continue }
@@ -149,8 +157,12 @@ final class Disk: Endpoint {
         guard try fileToken(f.info()) == fileToken(s) else { throw FylSyncError("Changed while scanning \(path). Compare again.") }
         return Stamp(digest: hexDigest(hash.finalize()), size: s.st_size, token: fileToken(s))
     }
-    func scan() throws -> [String:Stamp] {
+    func scan() throws -> [String:Stamp] { try scan(stopped: { false }) }
+
+    func scan(stopped: () -> Bool) throws -> [String:Stamp] {
         try checkRoot()
+        // Reuse at most 1 MiB per scan. Every byte is still read and hashed.
+        var scratch = [UInt8]()
         var result = [String:Stamp]()
         func descend(_ directory: Descriptor, _ prefix: String, _ depth: Int) throws {
             guard depth < 128 else { throw FylSyncError("Folder nesting is too deep at \(prefix).") }
@@ -158,7 +170,7 @@ final class Disk: Endpoint {
             try checkItem(before, prefix)
             var seen = Set<String>()
             for component in try readNames(directory, prefix) {
-                if cancelled() { throw CancellationError() }
+                if cancelled() || stopped() { throw CancellationError() }
                 if component.lowercased().hasPrefix(".fylsync-tmp-") {
                     throw FylSyncError("Unfinished transfer found at \(prefix + component). Recover the staged file and inspect the last run before syncing.")
                 }
@@ -175,7 +187,7 @@ final class Disk: Endpoint {
                     guard try fileID(next.info()) == fileID(s) else { throw FylSyncError("Folder changed during comparison.") }
                     try descend(next, name + "/", depth + 1)
                 } else {
-                    result[name] = try stamp(openFile(directory, component), name)
+                    result[name] = try stamp(openFile(directory, component), name, buffer: &scratch, stopped: stopped)
                 }
             }
             guard try fileToken(directory.info()) == fileToken(before) else { throw FylSyncError("Folder changed during comparison. Compare again.") }

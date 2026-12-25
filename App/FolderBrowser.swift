@@ -40,13 +40,40 @@ final class FolderBrowser: ObservableObject {
     @Published private(set) var verifiedInput: String?
     private var seenPages = Set<String>()
     private let queue = DispatchQueue(label: "FylSync.folderPicker", qos: .userInitiated)
-    private let session: FolderSession
+    private var session: FolderSession
     var choice: DriveChoice? {
         if let selected { return rows.first { $0.id == selected } }
         return location.current
     }
 
-    init(factory: @escaping (@escaping Cancelled) throws -> FolderBrowsing = { try GoogleDrive.Navigator(cancelled:$0) }) {
+    convenience init(accountID: String? = nil) {
+        self.init(factory: Self.factory(for: accountID))
+    }
+
+    private static func factory(for id: String?) -> (@escaping Cancelled) throws -> FolderBrowsing {
+        { cancelled in
+            guard let id else { throw DriveLogin.unavailable }
+            return try GoogleDrive.Navigator(accountID: id, cancelled: cancelled)
+        }
+    }
+
+    func useAccount(_ id: String?) {
+        _ = session.next()
+        session = FolderSession(Self.factory(for: id))
+        busy = false
+        creating = false
+        checked = nil
+        verifiedInput = nil
+        error = nil
+        location = FolderLocation()
+        rows = []
+        seenPages = []
+        more = nil
+        writable = false
+        selected = nil
+    }
+
+    init(factory: @escaping (@escaping Cancelled) throws -> FolderBrowsing) {
         session = FolderSession(factory)
     }
     deinit { _ = session.next() }

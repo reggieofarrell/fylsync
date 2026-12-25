@@ -96,6 +96,14 @@ func checkGoogleSignIn() throws {
     let first = try connect(.reviewed(chosen.client))
     precondition(first.name == "Test" && first.email == "studio@example.org" && first.photo != nil)
     precondition(server.imageRequests == 1 && writes == 1)
+    let other = DriveAccount(permissionID: "other", name: "Guest", email: first.email, photo: nil)
+    precondition(first.login.title == "studio@example.org" && other.id != first.id && DriveLogin.valid(first.id))
+    refused("account is unavailable") { try saved!.checked(for: other.id) }
+    let original = try saved!.checked(for: first.id)
+    precondition(original.refresh == "first")
+    #if FYLSYNC_TEST_KEYCHAIN
+    try testKeychain(original, other)
+    #endif
     let data = try JSONEncoder().encode(saved!)
     precondition(!String(decoding:data,as:UTF8.self).contains("temporary"))
     saved = try JSONDecoder().decode(GoogleCredential.self,from:data)

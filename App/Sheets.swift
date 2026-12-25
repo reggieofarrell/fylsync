@@ -12,13 +12,15 @@ struct PairEditor: View {
     @State private var browsing = false
     @State private var pasting = false
     @StateObject private var validator = FolderBrowser()
-    private var pasteMode: Bool { pasting || !model.connected }
+    @State private var accountID: String?
+    private var pasteMode: Bool { pasting || model.accounts.isEmpty }
     private var verified: DriveChoice? {
         if !pasteMode { return chosen }
         return validator.verifiedInput == drivePath ? validator.checked : nil
     }
     private var canSaveDrive: Bool {
-        model.connected ? verified != nil : (try? DriveFolder(drivePath)) != nil
+        if model.accounts.isEmpty { return (try? DriveFolder(drivePath)) != nil }
+        return model.login(accountID) != nil && verified != nil
     }
     @State private var drive = true
     @State private var vaultMode: VaultMode = .protect
@@ -40,6 +42,11 @@ struct PairEditor: View {
                 }.pickerStyle(.segmented).labelsHidden().onChange(of: drive) { issue = nil }
                 folder(drive ? "This Mac" : "Left folder", path: $local)
                 if drive {
+                    if !model.accounts.isEmpty {
+                        Picker("Google account", selection: $accountID) {
+                            ForEach(model.accounts) { Text($0.title).tag(Optional($0.id)) }
+                        }
+                    }
                     driveField
                 } else {
                     folder("Right folder", path: $second)
@@ -70,10 +77,19 @@ struct PairEditor: View {
                     .disabled(cleanName.isEmpty || (editing == nil && (local.isEmpty || (drive ? !canSaveDrive : second.isEmpty))))
             }
         }.padding(25).frame(width: 494)
-        .onAppear { name = editing?.name ?? "" }
+        .onAppear {
+            name = editing?.name ?? ""
+            accountID = model.login(model.job?.driveAccountID)?.id ?? model.accounts.first?.id
+        }
+        .onChange(of: accountID, initial: true) {
+            validator.useAccount(accountID)
+            chosen = nil
+            remote = ""
+            issue = nil
+        }
         .onDisappear { validator.stop() }
         .sheet(isPresented:$browsing) {
-            DrivePicker { selected in
+            DrivePicker(browser: FolderBrowser(accountID: accountID)) { selected in
                 chosen = selected
                 pasting = false
                 remote = ""
@@ -91,14 +107,15 @@ struct PairEditor: View {
                     TextField("Paste a Drive folder link or ID",text:$remote)
                         .controlSize(.large).onChange(of:remote) {
                             issue = nil
-                            if model.connected { validator.check(drivePath,delay:0.35) }
+                            if accountID != nil { validator.check(drivePath,delay:0.35) }
                         }
-                    if model.connected {
+                    if accountID != nil {
                         Button("Choose…") { validator.stop(); pasting = false; browsing = true }
                     }
                 }
-                if !model.connected {
-                    Text("Connect Google Drive after saving to verify the folder.").font(.callout).foregroundStyle(.secondary)
+                if model.accounts.isEmpty {
+                    Text("Save a link now. Connect Google Drive and confirm the account before comparing.")
+                        .font(.callout).foregroundStyle(.secondary)
                 } else if validator.busy {
                     HStack { ProgressView().controlSize(.small); Text("Checking folder…") }.font(.callout)
                 } else if let verified {
@@ -174,7 +191,7 @@ struct PairEditor: View {
                 }
             }
             let pair = Job(name: cleanName, local: local, remote: other, isDrive: drive,
-                           settings: SyncSettings(vaultMode: vaultMode))
+                           settings: SyncSettings(vaultMode: vaultMode), driveAccountID: drive ? accountID : nil)
             try SyncService.checkSeparation(model.jobs + [pair])
             model.addOrRename(pair, chosen: drive ? verified : nil)
         } catch {
@@ -197,6 +214,7 @@ struct DriveSettings: View {
         _secondAccount = State(initialValue: true)
     }
     #endif
+    @State private var bind = false
     @State private var remove = false
     @State private var expanded = false
     @StateObject private var diagnosticFolder = FolderBrowser()
@@ -211,16 +229,31 @@ struct DriveSettings: View {
             Label("Google Drive", systemImage: "cloud").font(.title2.bold())
             if let work = model.work {
                 WorkProgress(model: model, status: work)
-            } else if !model.connected {
+            } else if model.accounts.isEmpty || model.addingAccount {
+                if model.hasLegacy { recover }
                 PersonalSetupView(model: model, step: $setup) {
                     setup = .create
-                    model.sheet = nil
+                    model.addingAccount = false
+                    if model.accounts.isEmpty { model.sheet = nil }
                 }
             } else {
+                HStack {
+                    Picker("Account", selection: $model.managedID) {
+                        ForEach(model.accounts) { Text($0.title).tag(Optional($0.id)) }
+                    }
+                    Button("Add Account…") { resetTest(); setup = .create; model.driveError = nil; model.addingAccount = true }
+                }
+                if model.hasLegacy { recover }
                 accountHeader
-                Text("All Drive pairs use this account. Disconnect to switch accounts. You can also [revoke access at Google](https://myaccount.google.com/connections).")
-                    .font(.callout).foregroundStyle(.secondary)
-                if model.needsReconnect {
+                if let pair = model.job, pair.isDrive && !model.connected {
+                    if pair.driveAccountID == nil {
+                        Button("Use this account for “" + pair.name + "”…") { bind = true }
+                            .disabled(model.managedExpired)
+                    } else {
+                        Text("“" + pair.name + "” is paused. Add its original Google account to resume.").foregroundStyle(Color.ochre)
+                    }
+                }
+                if model.managedExpired {
                     Label("Access expired or was revoked. Reconnect to continue.", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(Color.ochre)
                 } else {
@@ -235,18 +268,31 @@ struct DriveSettings: View {
                     Button("Done") { model.sheet = nil }.keyboardShortcut(.defaultAction)
                 }
             }
-        }.fixedSize(horizontal: false, vertical: true).padding(23).frame(width: model.connected ? 516 : 540)
-        .onChange(of: model.connected) {
-            if model.connected { setup = .create }
+        }.fixedSize(horizontal: false, vertical: true).padding(23).frame(width: 540)
+        .task(id: model.managedID) {
+            diagnosticFolder.useAccount(model.managedID)
+            await model.loadDriveAccount()
         }
-        .task { await model.loadDriveAccount() }
-        .onAppear { if !model.demo { model.driveError = nil; resetTest() } }
-        .onDisappear { resetTest() }
+        .onChange(of: model.managedID) { resetTest(); model.driveError = nil }
+        .onAppear { if !model.demo { model.chooseManagedAccount(); model.driveError = nil; resetTest() } }
+        .onDisappear { resetTest(); model.addingAccount = false }
+        .alert("Confirm Google account", isPresented: $bind) {
+            Button("Cancel", role: .cancel) {}
+            Button("Use Account") {
+                if let id = model.managedID, let pair = model.job { model.bindAccount(id, to: pair) }
+            }
+        } message: {
+            Text("Use " + (model.login(model.managedID)?.title ?? "") + " for “" + (model.job?.name ?? "") + "”? There’s no confirmed account in its sync history.")
+        }
         .interactiveDismissDisabled(model.busy)
-        .alert("Disconnect Google Drive on this Mac?", isPresented: $remove) {
+        .alert("Disconnect \(model.login(model.managedID)?.title ?? "this account") on this Mac?", isPresented: $remove) {
             Button("Cancel", role: .cancel) {}
             Button("Disconnect", role: .destructive) { resetTest(); model.drive(nil) }
-        } message: { Text("Saved pairs stay in FylSync. Connect again to compare them.") }
+        } message: { Text("Pairs using this account will pause. Other accounts and saved history stay in place.") }
+    }
+
+    private var recover: some View {
+        Button("Reconnect previous Keychain sign-in…") { resetTest(); model.drive(.reconnect, legacy: true) }
     }
 
     private var accountHeader: some View {
@@ -258,7 +304,7 @@ struct DriveSettings: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(model.driveAccount?.name ?? "Saved Google account").font(.headline)
-                Text(model.driveAccount?.email ?? "Sign-in saved on this Mac").foregroundStyle(.secondary)
+                Text(model.driveAccount?.email ?? model.login(model.managedID)?.title ?? "Sign-in saved on this Mac").foregroundStyle(.secondary)
             }.lineLimit(1).truncationMode(.middle).textSelection(.enabled)
         }
     }
@@ -455,6 +501,9 @@ struct Confirmation: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(plan.job.name + " · " + plan.job.settings.summary(plan.job)).font(.headline).lineLimit(1)
                 FolderLink(pair: plan.job, left: true, path: plan.job.local, demo: model.demo)
+                if let account = model.login(plan.job.driveAccountID) {
+                    Text(account.title).font(.callout).foregroundStyle(.secondary)
+                }
                 FolderLink(pair: plan.job, left: false, path: model.endpointName(plan.job), demo: model.demo)
             }.foregroundStyle(.secondary)
             if let warning = counts.warning(plan) {

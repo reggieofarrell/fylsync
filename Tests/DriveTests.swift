@@ -16,6 +16,7 @@ final class FixtureDrive: DriveTransport {
         "shared": Item(id: "shared", parent: "home", title: "project", bytes: nil),
         "als": Item(id: "als", parent: "shared", title: "Set.als", bytes: Data([1, 2, 3]))
     ]
+    var beforeListing: (() throws -> Void)?
     var race = false, noTag = false, noChecksum = false, forbidTrash = false
     var partial = false, corrupt = false, invalidMedia = false, raceCreate = false
     var writes = 0, calls = 0, next = 0
@@ -71,6 +72,7 @@ final class FixtureDrive: DriveTransport {
         precondition(field("supportsAllDrives") == "true")
         if r.httpMethod == "GET" {
             if id == "files" {
+                try beforeListing?()
                 let parent = field("q")!.split(separator: "'")[0]
                 if field("pageToken") == nil {
                     return try json(["items": [], "nextPageToken": "abc+123"])

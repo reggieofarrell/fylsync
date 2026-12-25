@@ -2,13 +2,14 @@ import SwiftUI
 
 struct PairSettingsView: View {
     enum Section: String, CaseIterable {
-        case rules = "Sync rules", exclusions = "Exclusions", vault = "Version vault"
+        case rules = "Sync rules", exclusions = "Filters", vault = "Version vault"
     }
     @ObservedObject var model: FylSyncModel
     let job: Job
     @State private var section: Section
     @State private var draft: SyncSettings
     @State private var patterns: String
+    @State private var include: String
     @State private var analysisFiles: Bool
     @State private var backups: Bool
     @State private var runs: String
@@ -27,6 +28,7 @@ struct PairSettingsView: View {
         _draft = State(initialValue: settings)
         _analysisFiles = State(initialValue: settings.exclusions.contains("*.asd"))
         _backups = State(initialValue: settings.exclusions.contains("Backup/"))
+        _include = State(initialValue: (settings.inclusions ?? []).joined(separator: "\n"))
         _patterns = State(initialValue: settings.exclusions.filter { $0 != "*.asd" && $0 != "Backup/" }.joined(separator: "\n"))
         _runs = State(initialValue: settings.keepRuns.map(String.init) ?? "")
         _age = State(initialValue: settings.keepDays.map(String.init) ?? "")
@@ -134,7 +136,14 @@ struct PairSettingsView: View {
 
     private var exclusions: some View {
         Group {
-            Text("Skip on both sides").font(.headline)
+            Text("Include on both sides").font(.headline)
+            Text("Leave blank for all files, or enter one pattern per line, such as *.wav or /Sessions/**/Mix?.als.")
+                .font(.callout).foregroundStyle(.secondary)
+            TextEditor(text: $include)
+                .font(.system(.body, design: .monospaced)).scrollContentBackground(.hidden)
+                .padding(6).frame(height: 72).background(Color.canvas, in: RoundedRectangle(cornerRadius: 7))
+                .accessibilityLabel("Include patterns")
+            Text("Exclude on both sides").font(.headline)
             Toggle("Analysis files  ·  *.asd", isOn: $analysisFiles)
             Toggle("Backup folders  ·  Backup/", isOn: $backups)
             Divider()
@@ -145,7 +154,7 @@ struct PairSettingsView: View {
                 .font(.system(.body, design: .monospaced)).scrollContentBackground(.hidden)
                 .padding(6).frame(height: 82).background(Color.canvas, in: RoundedRectangle(cornerRadius: 7))
                 .accessibilityLabel("Additional exclusion patterns")
-            Text("Excluded items stay out of the comparison. FylSync will not copy or delete them.")
+            Text("Exclusions take priority. Files outside these filters won’t be copied or deleted.")
                 .font(.callout).foregroundStyle(Color.ochre)
         }
     }
@@ -244,6 +253,9 @@ struct PairSettingsView: View {
 
     private func save() {
         var settings = draft
+        let included = include.split(whereSeparator: { $0.isNewline })
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        settings.inclusions = included.isEmpty ? nil : included
         settings.exclusions = []
         if analysisFiles { settings.exclusions.append("*.asd") }
         if backups { settings.exclusions.append("Backup/") }

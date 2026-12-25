@@ -17,13 +17,17 @@ Open **Google Drive** in the sidebar. The standard installer includes no Google 
 
 ## Existing connections and Desktop clients
 
-If you already have a Desktop app JSON, skip creation with **I have the JSON**. FylSync only uses a client you explicitly import through the wizard. Previous configuration files remain on disk and are ignored. A working connection needs no changes. To switch clients, disconnect the current account first. Verify the new account has access to the folders you intend to sync.
+If you already have a Desktop app JSON, skip creation with **I have the JSON**. FylSync only uses a client you explicitly import through the wizard. Previous configuration files remain on disk and are ignored. A working connection needs no changes. Choose **Add Account…** to connect another account using its own Personal mode client. Selecting an account in Google Drive settings only controls which sign-in you manage or test. Each folder pair keeps its own account.
 
 **Reconnect** starts a browser sign-in with the client saved in Keychain. FylSync compares the Google account ID with the ID captured at sign-in. Choosing another account leaves the saved connection in place. For older credentials without an ID, double-check the account on the first reconnect.
 
+### Existing connections
+
+When upgrading, FylSync checks each pair’s saved sync history and pending transfer record for the original Google account. If neither identifies an account, select the pair, open **Google Drive**, choose the account and confirm **Use this account**. For a locked older Keychain item, use **Reconnect previous Keychain sign-in…**. If a saved account is missing, add the original account again. Another account with access to the same folder cannot resume its transfers.
+
 ## Share a folder
 
-Share a dedicated Drive folder with the other account as Editor. In **New Folder Pair**, click **Choose…** under **Google Drive folder** and browse to the project in **My Drive**, **Shared with me** or **Starred**. You can also use **Paste folder link…**. Verify the resolved name before saving.
+Share a dedicated Drive folder with the other account as Editor. In **New Folder Pair**, choose the correct Google account and click **Choose…** under **Google Drive folder** and browse to the project in **My Drive**, **Shared with me** or **Starred**. You can also use **Paste folder link…**. Verify the resolved name before saving.
 
 The native picker uses the existing Drive API connection. It needs no separate Picker API or browser sign-in. **New Folder** writes to Drive when you confirm creation, even if you cancel pair setup afterward. If the response is interrupted, refresh and check Drive before retrying.
 
@@ -31,11 +35,11 @@ The native picker uses the existing Drive API connection. It needs no separate P
 
 FylSync keeps a small per-pair file containing the Drive folder ID and last known name beside the local library. No additional credentials are stored there. Selecting a saved Drive pair refreshes its name in the background. Removing the pair clears its name cache. Renaming the Drive folder leaves your custom pair label unchanged. If Drive cannot verify the saved folder, check the account and permissions, then retry or compare again. A different folder with the same name is never substituted.
 
-The app opens Google in the system browser, uses PKCE and a random state, then receives the authorization code on a temporary 127.0.0.1 port. Client credentials, refresh token, Drive account ID and available profile details are kept together in a non-synchronizing Keychain item. FylSync reads the name and email through Drive. If Google provides an eligible profile image, the app fetches a thumbnail from lh3.googleusercontent.com without a bearer token. The account panel can fall back to a generic icon or label. Access tokens are held in memory. See [Google’s desktop OAuth flow](https://developers.google.com/identity/protocols/oauth2/native-app).
+The app opens Google in the system browser, uses PKCE and a random state, then receives the authorization code on a temporary 127.0.0.1 port. Client credentials, refresh token, Drive account ID and available profile details are kept together in a separate non-synchronizing Keychain item for each sign-in. A hash of the stable Google account ID links the pair to that item. FylSync reads the name and email through Drive. If Google provides an eligible profile image, the app fetches a thumbnail from lh3.googleusercontent.com without a bearer token. The account panel can fall back to a generic icon or label. Access tokens are held in memory. See [Google’s desktop OAuth flow](https://developers.google.com/identity/protocols/oauth2/native-app).
 
 Each saved pair can also have a transfer cache inside `~/Library/Application Support/FylSync/Transfers/`. It can contain partial file data and sensitive upload session URLs. Keep those URLs and the entire cache private. Exclude them from project shares, screenshots, logs and support bundles.
 
-Disconnect removes the local Keychain item. It does not revoke the Google grant, remove your original JSON, erase project files or remove local recovery copies. To revoke access, review [Google Account connections](https://myaccount.google.com/connections). Switching users changes the identity of the pair.
+Disconnect removes the selected account’s local Keychain item and pauses its pairs. It does not revoke the Google grant, remove your original JSON, erase project files or remove local recovery copies. To revoke access, review [Google Account connections](https://myaccount.google.com/connections).
 
 ## Optional live connection tests
 

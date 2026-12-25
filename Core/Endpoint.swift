@@ -39,6 +39,19 @@ protocol Endpoint: AnyObject {
     func remove(_ path: String, expected: Stamp) throws
 }
 
+struct DriveLogin: Identifiable, Equatable {
+    let id: String
+    let email: String?
+    var title: String {
+        if let email, !email.isEmpty { return email }
+        return "Google account · " + id.prefix(8)
+    }
+    static func valid(_ id: String) -> Bool {
+        id.utf8.count == 64 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+    static let unavailable = FylSyncError("This pair’s Google account is unavailable. Connect the original account before syncing.")
+}
+
 struct Job: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var name: String
@@ -46,6 +59,7 @@ struct Job: Codable, Identifiable, Equatable {
     var remote: String // absolute filesystem path or Drive URL / folder ID
     var isDrive: Bool
     var settings = SyncSettings()
+    var driveAccountID: String? = nil // hash of Drive permissionId, never a token
 }
 enum Action: String, Codable, CaseIterable {
     case upload, download, deleteLocal, deleteRemote, conflict
@@ -107,6 +121,7 @@ struct SyncSettings: Codable, Equatable {
     var mode: SyncMode = .twoWay
     var reverse = false
     var exclusions: [String] = []
+    var inclusions: [String]?
     var keepRuns: Int? = nil
     // Older pairs lack this key and retain their original full-history behavior.
     var vaultMode: VaultMode? = .protect
@@ -134,8 +149,10 @@ struct SyncSettings: Codable, Equatable {
         guard keepRuns.map({ (1...1000).contains($0) }) ?? true else {
             throw FylSyncError("Choose between 1 and 1,000 verified runs or keep all.")
         }
-        guard exclusions.count <= 200 else { throw FylSyncError("Use 200 or fewer exclusion patterns.") }
-        for rule in exclusions {
+        let rules = exclusions + (inclusions ?? [])
+        guard rules.count <= 200 else { throw FylSyncError("Use 200 or fewer filter patterns in total.") }
+        for rule in rules {
+            guard !rule.isEmpty, rule != "/", rule != "//" else { throw FylSyncError("Enter a file or folder pattern.") }
             var rule = rule
             if rule.hasPrefix("/") { rule.removeFirst() }
             if rule.hasSuffix("/") { rule.removeLast() }
@@ -144,13 +161,13 @@ struct SyncSettings: Codable, Equatable {
                   !rule.contains("\\"), !rule.contains("["), !rule.contains("]"),
                   rule.rangeOfCharacter(from: .controlCharacters) == nil,
                   parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && (!$0.contains("**") || $0 == "**") }) else {
-                throw FylSyncError("Invalid exclusion “\(rule)”. Use * or ? within names, ** between folders and / for paths.")
+                throw FylSyncError("Invalid filter “\(rule)”. Use * or ? within names, ** between folders and / for paths.")
             }
         }
     }
 }
 extension Job {
-    enum CodingKeys: String, CodingKey { case id, name, local, remote, isDrive, settings }
+    enum CodingKeys: String, CodingKey { case id, name, local, remote, isDrive, settings, driveAccountID }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
@@ -158,6 +175,8 @@ extension Job {
         local = try c.decode(String.self, forKey: .local)
         remote = try c.decode(String.self, forKey: .remote)
         isDrive = try c.decode(Bool.self, forKey: .isDrive)
+        driveAccountID = try c.decodeIfPresent(String.self, forKey: .driveAccountID)
+        if let id = driveAccountID, !isDrive || !DriveLogin.valid(id) { throw DriveLogin.unavailable }
         settings = try c.decodeIfPresent(SyncSettings.self, forKey: .settings) ?? SyncSettings(vaultMode: .full)
         try settings.validate()
     }

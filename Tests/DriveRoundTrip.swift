@@ -19,10 +19,11 @@ import Foundation
         func client(_ name: String) throws -> Job {
             let folder = temp.appendingPathComponent(name)
             try fm.createDirectory(at: folder, withIntermediateDirectories: false)
-            return Job(name: name, local: folder.path, remote: link, isDrive: true)
+            return Job(name: name, local: folder.path, remote: link, isDrive: true, driveAccountID: sha256(Data(name.utf8)))
         }
-        let a = try client("fixture")
-        let b = try client("collaborator")
+        let original = try [client("fixture"), client("collaborator")]
+        let jobs = try JSONDecoder().decode([Job].self, from: JSONEncoder().encode(original))
+        let a = jobs[0], b = jobs[1]
         var applying: (() -> Void)?
         func session(_ job: Job) throws -> Session {
             let local = try Disk(job.local, cancelled: { false })
@@ -58,10 +59,42 @@ import Foundation
         try put(a, set, Data([1]))
         try put(a, sample, wave)
         try put(a, empty, Data())
+        // Neither side can finish first without meeting the other side.
+        let localStarted = DispatchSemaphore(value: 0)
+        let driveStarted = DispatchSemaphore(value: 0)
+        var waiting = true
+        let overlapping = try Disk(a.local, cancelled: {
+            if waiting {
+                waiting = false
+                localStarted.signal()
+                return driveStarted.wait(timeout: .now() + 5) == .timedOut
+            }
+            return false
+        })
+        let concurrentDrive = try GoogleDrive(folder: link, transport: fake, access: { a.name })
+        fake.beforeListing = {
+            fake.beforeListing = nil
+            try check(localStarted.wait(timeout: .now() + 5) == .success,"overlap local scan and Drive listing")
+            driveStarted.signal()
+        }
+        let concurrentPlan = try Session(a, overlapping, concurrentDrive, { _,_,_ in }, { false }).compare()
         let initial = try preview(a)
+        try check(concurrentPlan.token == initial.token && !waiting,"same reviewed snapshots after concurrent scan")
         try check(initial.changes.count == 3 && initial.changes.allSatisfy { $0.action == .upload }, "initial upload")
         try check(fake.writes == 0, "preview never writes")
+        var wrong = a
+        wrong.name = b.name // Simulate the wrong token under the expected account slot.
+        try fails({ _ = try preview(wrong) }, "account is unavailable")
+        try fails({ _ = try session(wrong).execute(initial, [:]) }, "account is unavailable")
+        try check(fake.writes == 0, "wrong account refused before first transfer")
         try sync(initial)
+        var legacy = a
+        legacy.driveAccountID = nil
+        try check(try SyncService.recordedAccount(legacy) == a.driveAccountID, "recover old account from baseline")
+        try check(try SyncService.recordedAccount(b) == nil, "no association inferred from shared URL")
+        var subset = b
+        subset.settings.inclusions = ["*.WAV"]
+        try check(try preview(subset).changes.map { $0.path } == [sample.precomposedStringWithCanonicalMapping], "nested Drive inclusion")
         try check(fake.items.count == 7, "three project folders and three ordinary files under the root")
         let inbound = try preview(b)
         try check(inbound.changes.count == 3 && inbound.changes.allSatisfy { $0.action == .download }, "partner download")
@@ -121,6 +154,9 @@ import Foundation
         fake.loseNextWrite = true
         try fails({ try sync(preview(a)) }, "response lost")
         let writes = fake.writes
+        try check(try SyncService.recordedAccount(legacy) == a.driveAccountID, "baseline and pending agree")
+        try fails({ _ = try preview(wrong) }, "account is unavailable")
+        try check(fake.writes == writes, "wrong account cannot resume")
         let retry = try preview(a)
         try check(retry.changes.isEmpty && retry.initial && retry.interrupted, "ambiguous success requires new baseline")
         try sync(retry)

@@ -47,7 +47,7 @@ struct DriveAccount: Codable {
             throw FylSyncError("Couldn’t verify the Google Drive account. Try signing in again.")
         }
         if let expectedID, expectedID != about.permissionId {
-            throw FylSyncError("You chose a different Google account. Reconnect with the original account or disconnect first to switch.")
+            throw FylSyncError("You chose a different Google account. Reconnect with the original account or choose Add Account for another sign-in.")
         }
         let photo = try? thumbnail(about.user?.picture?.url, transport: transport, cancelled: cancelled)
         return Self(permissionID: about.permissionId, name: about.user?.displayName,
@@ -76,65 +76,136 @@ struct GoogleCredential: Codable {
     let refresh: String
     let account: DriveAccount? // Absent in credentials saved before 0.7.
 
-    static let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "FylSync.GoogleDrive.OAuth",
-        kSecAttrAccount as String: "desktop",
-        kSecAttrSynchronizable as String: false
-    ]
+    #if FYLSYNC_TEST_KEYCHAIN
+    static let service = "FylSync-Isolated-Test-" + UUID().uuidString
+    #else
+    private static let service = "FylSync.GoogleDrive.OAuth"
+    #endif
+    private static let legacy = "desktop"
 
-    static func load(interactive: Bool = true) throws -> GoogleCredential {
-        var query = Self.query
+    private static func query(_ key: String? = nil) -> [String:Any] {
+        var request: [String:Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrSynchronizable as String: false
+        ]
+        if let key { request[kSecAttrAccount as String] = key }
+        return request
+    }
+
+    // Enumerate only labels and stable identifiers. Never read every refresh token.
+    static func inventory() throws -> ([DriveLogin], Bool) {
+        var request = query()
+        request[kSecReturnAttributes as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitAll
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return ([],false) }
+        guard status == errSecSuccess, let entries = result as? [[String:Any]] else {
+            throw FylSyncError("Cannot list Google accounts. Unlock Keychain and try again.")
+        }
+        var accounts = [DriveLogin]()
+        var legacyFound = false
+        for entry in entries {
+            guard let key = entry[kSecAttrAccount as String] as? String else { continue }
+            if key == legacy { legacyFound = true; continue }
+            guard DriveLogin.valid(key) else { continue }
+            let email = entry[kSecAttrDescription as String] as? String
+            accounts.append(DriveLogin(id: key, email: email))
+        }
+        if legacyFound, let old = try? read(legacy, interactive: false), let profile = old.account {
+            if !accounts.contains(where: { $0.id == profile.id }) { accounts.append(profile.login) }
+            legacyFound = false
+        }
+        return (accounts.sorted { $0.title < $1.title },legacyFound)
+    }
+
+    private static func read(_ key: String, interactive: Bool = true) throws -> GoogleCredential {
+        var request = query(key)
         if !interactive {
             let context = LAContext()
             context.interactionNotAllowed = true
-            query[kSecUseAuthenticationContext as String] = context
+            request[kSecUseAuthenticationContext as String] = context
         }
-        query[kSecReturnData as String] = true
+        request[kSecReturnData as String] = true
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
-              let cred = try? JSONDecoder().decode(Self.self, from: data) else {
-            throw FylSyncError("Connect Google Drive or allow access to its Keychain item.")
+        guard SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data, let cred = try? JSONDecoder().decode(Self.self, from: data) else {
+            throw FylSyncError("Reconnect this Google account or allow access to its Keychain item.")
         }
         return cred
     }
 
-    func save() throws {
-        let value = [kSecValueData as String: try JSONEncoder().encode(self)]
-        var status = SecItemUpdate(Self.query as CFDictionary, value as CFDictionary)
+    static func previous() throws -> GoogleCredential { try read(legacy) }
+
+    private static func slot(_ id: String) throws -> String {
+        guard DriveLogin.valid(id) else { throw DriveLogin.unavailable }
+        let status = SecItemCopyMatching(query(id) as CFDictionary, nil)
+        if status == errSecSuccess { return id }
+        if status == errSecItemNotFound && SecItemCopyMatching(query(legacy) as CFDictionary, nil) == errSecSuccess {
+            return legacy
+        }
+        throw DriveLogin.unavailable
+    }
+
+    func checked(for id: String) throws -> Self {
+        guard account?.id == id else { throw DriveLogin.unavailable }
+        return self
+    }
+
+    static func load(_ id: String, interactive: Bool = true) throws -> Self {
+        try read(slot(id), interactive: interactive).checked(for: id)
+    }
+
+    static func remove(_ id: String) throws {
+        let key = try slot(id)
+        _ = try read(key).checked(for: id)
+        let status = SecItemDelete(query(key) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw FylSyncError("Could not remove the selected Drive account from Keychain.")
+        }
+    }
+
+    func save(replacingLegacy: Bool = false) throws {
+        guard let profile = account else { throw DriveLogin.unavailable }
+        let id = profile.id
+        var values: [String:Any] = [kSecValueData as String: try JSONEncoder().encode(self),
+                                    kSecAttrLabel as String: "FylSync – Google Drive · " + profile.login.title,
+                                    kSecAttrDescription as String: profile.email ?? ""]
+        let old = replacingLegacy || (try? Self.read(Self.legacy, interactive: false).account?.id) == id
+        if old {
+            values[kSecAttrAccount as String] = id
+            let status = SecItemUpdate(Self.query(Self.legacy) as CFDictionary, values as CFDictionary)
+            guard status == errSecSuccess else { throw FylSyncError("Couldn’t upgrade the original Keychain item. The previous connection is unchanged.") }
+            return
+        }
+        let key = Self.query(id)
+        var status = SecItemUpdate(key as CFDictionary, values as CFDictionary)
         if status == errSecItemNotFound {
-            var item = Self.query
+            var item = key.merging(values) { _, new in new }
             item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            item[kSecAttrLabel as String] = "FylSync – Google Drive"
-            item[kSecValueData as String] = value[kSecValueData as String]
             status = SecItemAdd(item as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw FylSyncError("Could not save authorization in Keychain.") }
     }
 }
 
+extension DriveAccount {
+    var id: String { sha256(Data(permissionID.utf8)) }
+    var login: DriveLogin { DriveLogin(id: id, email: email) }
+}
+
 extension GoogleDrive {
-    static var isConnected: Bool {
-        SecItemCopyMatching(GoogleCredential.query as CFDictionary, nil) == errSecSuccess
-    }
-
-    static func disconnect() throws {
-        let status = SecItemDelete(GoogleCredential.query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw FylSyncError("Could not remove the Drive credential from Keychain.")
-        }
-    }
-
-    static func savedAccount() -> DriveAccount? {
-        try? GoogleCredential.load(interactive: false).account
-    }
-
-    static func connect(_ source: DriveSignIn, cancelled: Cancelled) throws -> DriveAccount {
-        try signIn(source, transport: DriveHTTP(), cancelled: cancelled,
-                   load: { try GoogleCredential.load() },
+    static func connect(_ source: DriveSignIn, accountID: String?, cancelled: Cancelled) throws -> DriveAccount {
+        var legacy = false
+        return try signIn(source, transport: DriveHTTP(), cancelled: cancelled,
+                   load: {
+                       if let accountID { return try GoogleCredential.load(accountID) }
+                       legacy = true
+                       return try GoogleCredential.previous()
+                   },
                    login: { try authorize($0, offline: true, cancelled: cancelled) },
-                   save: { try $0.save() })
+                   save: { try $0.save(replacingLegacy: legacy) })
     }
 
     // Replace the saved connection only after validating the complete new grant.
@@ -167,9 +238,9 @@ extension GoogleDrive {
 
     // Only from the explicit second-account option in the transfer test.
     // Reuse the desktop client, never replace the primary account in Keychain.
-    func diagnosticPeer(folder: String, cancelled: @escaping Cancelled) throws -> GoogleDrive {
+    func diagnosticPeer(folder: String, accountID: String, cancelled: @escaping Cancelled) throws -> GoogleDrive {
         try driveCheck(cancelled)
-        let client = try GoogleCredential.load().client
+        let client = try GoogleCredential.load(accountID).client
         let token = try Self.authorize(client, offline: false, cancelled: cancelled).access_token
         try driveCheck(cancelled)
         let peer = try GoogleDrive(folder: folder, transport: DriveHTTP(), access: { token }, cancelled: cancelled)
@@ -278,8 +349,8 @@ struct GoogleTokens: Decodable {
     }
 }
 
-func driveTokenProvider(cancelled: @escaping Cancelled) throws -> () throws -> String {
-    let credential = try GoogleCredential.load()
+func driveTokenProvider(accountID: String, cancelled: @escaping Cancelled) throws -> () throws -> String {
+    let credential = try GoogleCredential.load(accountID)
     var until = DispatchTime.now()
     var token = ""
     return {

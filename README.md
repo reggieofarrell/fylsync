@@ -1,6 +1,6 @@
-# FylSync • Mac preview 0.8.1
+# FylSync • Mac preview 0.9.0
 
-[Website](https://reggieofarrell.github.io/fylsync/) · [Privacy policy](https://reggieofarrell.github.io/fylsync/privacy.html) · [Terms of use](https://reggieofarrell.github.io/fylsync/terms.html)
+[Download for Mac](https://github.com/reggieofarrell/fylsync/releases/latest) · [Website](https://reggieofarrell.github.io/fylsync/) · [Privacy policy](https://reggieofarrell.github.io/fylsync/privacy.html) · [Terms of use](https://reggieofarrell.github.io/fylsync/terms.html)
 
 A native Mac app for manually comparing and syncing two copies of a project. Choose a local folder and either a second folder or a Google Drive folder. FylSync applies changes only when you approve them. FylSync has no background sync or schedule. **Use disposable copies while evaluating this build.** Earlier builds completed manual Google Drive handoff and Version Vault recovery tests on two Macs with separate accounts and synthetic files. Test a copy of your project before relying on a new pair.
 
@@ -10,7 +10,9 @@ See the [changelog](CHANGELOG.md) for changes in each release.
 
 ## Start on your Mac
 
-This release targets **Apple silicon and Intel Macs running macOS 15 or newer**. Open FylSync.dmg and copy FylSync.app into Applications. This is a local, ad hoc signed test build. It is not signed with a Developer ID or notarized by Apple. A downloaded copy may be blocked by Gatekeeper. If that happens, build from the included source on the receiving Mac. Keep macOS protections enabled.
+This release targets **Apple silicon and Intel Macs running macOS 15 or newer**. Download the versioned DMG and SHA256SUMS from [GitHub Releases](https://github.com/reggieofarrell/fylsync/releases/latest). In their folder, run `shasum -a 256 FylSync-*.dmg` and compare the checksum for your file with SHA256SUMS. Quit FylSync before opening the disk image and copying FylSync.app into Applications. This preview uses an ad hoc signature. It is not signed with a Developer ID or notarized by Apple. A downloaded copy may be blocked by Gatekeeper. If that happens, build from the included source on the receiving Mac. Keep macOS protections enabled.
+
+FylSync checks the public GitHub release feed on launch when due and about once a day while open. Use **FylSync → Check for Updates…** to check manually, or turn off **Automatically Check for Updates**. FylSync opens the release page only when you choose it. It never downloads or installs an update in the background. Demo mode skips these requests.
 
 To explore the interface without touching any projects, run the example below in Terminal after copying the app to Applications. The demo uses simulated files with syncing disabled. The self-test runs only against new disposable folders, then removes those test folders.
 
@@ -22,20 +24,22 @@ To explore the interface without touching any projects, run the example below in
 1. First try **New Folder Pair → Another folder** with two disposable folders. Use an independent backup for anything valuable. Each person should have a separate local working folder outside any automatically synced location.
 2. For direct Google Drive access, see the included **Google Drive.md** or [Drive setup guide](Drive/SETUP.md). Open **Google Drive** in the sidebar. Follow the Personal mode wizard to create a Desktop app client, import its JSON, enable the Drive API and sign in. Each collaborator uses their own Google account and client. New connections go through the wizard. FylSync ships without OAuth credentials and ignores old configuration files. Each Mac signs in separately and grants access to the entire Drive account. Use a dedicated account for testing. **Reconnect** reuses the saved client. Under **Google Drive → Test connection**, try **Basic connection** and **Resume & rename**. Each uses one synthetic file. The latter deliberately interrupts both directions and tests a competing edit. Each test requires its own empty folder and explicit confirmation. A failed test can leave the test file in that folder or in Trash. Stop if the test fails. Share one actual project folder with the other account as Editor. Each Mac can browse to the folder or paste its link.
 3. Keep the default **Two-way** mode and choose **Compare**. Review every direction before proceeding. A first comparison has no deletion history. A file found on one side will copy to the other. If both folders already match, use **Save comparison** once to establish their shared state.
-4. Check **Conflicts**, **Replacements** and **Deletions**. Uncheck any change to defer it. Search and the row filters only change what is visible. **Sync** includes every checked row, even hidden ones. Choose **Only results** to sync just the visible rows. **Write size** counts new and replacement file contents at each destination, including both extra copies from **Keep both**. Network traffic and free space requirements can differ. Cancel if any action is unexpected.
+4. Check **Conflicts**, **Replacements** and **Deletions**. Uncheck any change to defer it. Search and the row filters only change what is visible. **Mac only** and **Drive only** (or **Left only** and **Right only**) show files present on just one side, including proposed deletions and conflicts. Verified renames appear under **Moves**. **Sync** includes every checked row, even hidden ones. Choose **Only results** to sync just the visible rows. **Write size** counts new and replacement file contents at each destination, including both extra copies from **Keep both**. Network traffic and free space requirements can differ. Cancel if any action is unexpected.
 5. Wait for success and compare once more before handing off. A fully synced pair will show no actions. Deferred differences can appear again. On the second Mac, compare and download all changes before opening the project.
 
 ## Choose a Google Drive folder
 
-Select **New Folder Pair → Google Drive**. Choose the local working folder, then click **Choose…** under **Google Drive folder**. Connect your account from the sidebar first to enable browsing.
+Use **Google Drive → Add Account…** to repeat Personal setup for another Google account. Choose the account in **New Folder Pair → Google Drive**. Changing that choice clears the previous folder selection. Choose the local working folder, then click **Choose…** under **Google Drive folder**. Connect your account from the sidebar first to enable browsing.
 
 - Browse **My Drive**, **Shared with me** or **Starred**. Search by folder name and press Return to search across Drive. Clear the search to go back. Use **Load more folders** for additional pages.
 - Select a row and click **Select Folder**, or double-click a folder or click its chevron to browse inside. Use Back or the folder menu above the list to go up. You can select the current folder even when it’s empty. Select a project folder inside a drive. Drive roots, shortcuts and individual files are ineligible.
 - **New Folder** creates an actual folder immediately after you confirm **Create**. Cancelling the pair later leaves that folder in Drive. This action requires permission to add children. Shared with me, Starred and search results are collections. Open a writable folder to create a child.
-- **Paste folder link…** accepts a Drive folder URL or ID. When connected, wait for the verified name before saving. If disconnected, you can save a valid link first and connect later. Keep any resource key in the link.
+- **Paste folder link…** accepts a Drive folder URL or ID. When connected, wait for the verified name before saving. If no account is connected, save the link and confirm the account in Google Drive settings later. Keep any resource key in the link.
 - If folders share a name, check the owner and open the folder in Drive from its context menu to confirm the location. Each collaborator should select the same shared folder.
 
 ### Existing pairs
+
+Each Drive pair uses its own saved Google account. On upgrade, FylSync recovers the account from the last verified sync or pending transfer record. If neither exists, select the pair, open **Google Drive**, choose the correct account and confirm **Use this account**. A missing account pauses only its pairs. Reconnect it or add the original account again. A different account with access to the same folder cannot take over its transfers.
 
 Open an existing pair normally. FylSync keeps the pair name, original Drive folder ID and sync history. It shows the last known Drive name and checks the current name when you select the pair. A rename or move within your accessible Drive updates the display without redirecting sync. Compare also refreshes the name. The pair’s sidebar label stays yours to rename.
 
@@ -70,7 +74,9 @@ Collect any linked media and check application, plug-in and library compatibilit
 
 **Update and Mirror can replace a newer destination file.** Both use content differences. For collaboration, keep Two-way unless you deliberately want one side to prevail.
 
-Under **Exclusions**, turn on the optional presets for `*.asd` and `Backup/`. A local backup folder excluded on one Mac will not reach the other through this pair. Set matching exclusions on both Macs. Add one pattern per line. Matching ignores case. A single name matches anywhere. A trailing slash limits a rule to folders. Paths containing multiple components and patterns beginning with a slash start at the pair root. Use `*` within a name, `?` for one character and `**` for zero or more folder levels. For example, `/Bounces/` skips the top-level Bounces folder and `Samples/**/*.tmp` skips temporary files throughout Samples. Files already on either side stay in place. Removing a rule makes those files visible again, with any earlier shared history still in effect.
+Under **Filters**, leave **Include on both sides** blank to consider all files, or list patterns such as `*.wav` and `/Sessions/**/Mix?.als` on separate lines. A file needs to match one include pattern and none of the exclusions. A folder pattern includes its descendants. Use up to 200 patterns in total. Files outside the filters keep their previous sync history. Review the comparison when widening a filter, since edits and deletions can become visible again.
+
+Under **Exclude on both sides**, turn on the optional presets for `*.asd` and `Backup/`. A local backup folder excluded on one Mac will not reach the other through this pair. Set matching exclusions on both Macs. Add one pattern per line. Matching ignores case. A single name matches anywhere. A trailing slash limits a rule to folders. Paths containing multiple components and patterns beginning with a slash start at the pair root. Use `*` within a name, `?` for one character and `**` for zero or more folder levels. For example, `/Bounces/` skips the top-level Bounces folder and `Samples/**/*.tmp` skips temporary files throughout Samples. Files already on either side stay in place. Removing a rule makes those files visible again, with any earlier shared history still in effect.
 
 The checkboxes in the comparison affect only this review. **All** includes every difference, **None** clears the selection and **Only results** replaces it with the visible rows. Unchecked differences keep their previous history. A detected move uses a single checkbox for both paths.
 
@@ -85,7 +91,7 @@ The checkboxes in the comparison affect only this review. **All** includes every
 
 ## Large files and interrupted transfers
 
-FylSync reuses network connections within each Google Drive operation. Up to four files can download together into recovery, and FylSync can upload or install up to four independent new files at once. Folder creation on Drive, moves, replacements, conflict decisions and deletions remain ordered. A failure stops new work and can leave some files already transferred. Review both sides again before retrying.
+FylSync hashes local files while listing Google Drive, then waits for both checks to finish. FylSync reuses network connections within each Google Drive operation. Up to four files can download together into recovery, and FylSync can upload or install up to four independent new files at once. Folder creation on Drive, moves, replacements, conflict decisions and deletions remain ordered. A failure stops new work and can leave some files already transferred. Review both sides again before retrying.
 
 FylSync streams large files in pieces. Leave room for the destination files, staged data, recovery copies and the transfer cache. Even with the vault off, a first sync may temporarily stage the entire project. Full history retains those copies.
 
@@ -138,6 +144,10 @@ A pending record is written before the first change to either folder. A download
 One run is not an atomic transaction across all files. There is no automatic batch rollback. A process still writing through an open file handle, a simultaneous cloud edit, hardware failure, or loss of visibility in Drive can defeat checks. A local version vault does not protect against loss of the Mac. Keep an independent backup.
 
 ## Source and tests
+
+Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.0`. The update checker requires a stable release with a matching versioned DMG.
+
+Run `FYLSYNC_TEST_KEYCHAIN=1 Tests/drive-roundtrip.sh` to also exercise migration and removal with disposable credentials in a randomly named Keychain service. Regular tests skip this step.
 
 GitHub Pages publishes the website from the `docs/` folder on `main`. Keep the homepage, privacy policy and terms URLs in Google Auth Platform in sync with these pages.
 
