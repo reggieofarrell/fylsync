@@ -1,4 +1,4 @@
-# FylSync • Mac preview 0.9.0
+# FylSync • Mac preview 0.9.1
 
 [Download for Mac](https://github.com/reggieofarrell/fylsync/releases/latest) · [Website](https://reggieofarrell.github.io/fylsync/) · [Privacy policy](https://reggieofarrell.github.io/fylsync/privacy.html) · [Terms of use](https://reggieofarrell.github.io/fylsync/terms.html)
 
@@ -80,6 +80,14 @@ Under **Exclude on both sides**, turn on the optional presets for `*.asd` and `B
 
 The checkboxes in the comparison affect only this review. **All** includes every difference, **None** clears the selection and **Only results** replaces it with the visible rows. Unchecked differences keep their previous history. A detected move uses a single checkbox for both paths.
 
+### Choose how to resolve conflicts
+
+Set **Sync Settings → Sync rules → Default conflict action** for each pair. For a Drive pair, choose **Keep both**, **Use This Mac** or **Use Google Drive**. Local pairs offer the left or right folder. The preference applies to two-way conflicts and custom rules set to Ask. Existing pairs start with Keep both. A missing copy always defaults to restoring the surviving file.
+
+Conflicts stay flagged in Compare. Use the menu on a row to override the suggested choice. For several files, choose **Resolve conflicts** above the list. With a filter or search active, choose **Current results** or **All checked** to include hidden conflicts. Unchecked files stay untouched.
+
+Choose an action for different versions and, separately, whether to restore or delete files found on just one side. **Leave as is** preserves each current choice. Check the filenames, then choose **Update Preview**. Use the undo arrow beside Resolve conflicts to undo the last batch before changing another choice. Sync still requires your review. These overrides expire with the comparison.
+
 ## What happens to changes in Two-way mode
 
 - An unchanged file transfers no content between endpoints when the checksum is available. Local files are hashed on each scan. Drive files can require a download for hashing.
@@ -145,7 +153,7 @@ One run is not an atomic transaction across all files. There is no automatic bat
 
 ## Source and tests
 
-Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.0`. The update checker requires a stable release with a matching versioned DMG.
+Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.1`. The update checker requires a stable release with a matching versioned DMG.
 
 Run `FYLSYNC_TEST_KEYCHAIN=1 Tests/drive-roundtrip.sh` to also exercise migration and removal with disposable credentials in a randomly named Keychain service. Regular tests skip this step.
 

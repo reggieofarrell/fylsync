@@ -445,7 +445,7 @@ struct Session {
             case .upload, .deleteRemote: list.append(toRight)
             case .download, .deleteLocal: list.append(toLeft)
             case .conflict:
-                switch choices[p] ?? .keepBoth {
+                switch change.resolution(in: job, overrides: choices) {
                 case .keepLocal: list.append(toRight)
                 case .keepRemote: list.append(toLeft)
                 case .keepBoth:

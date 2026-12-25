@@ -72,6 +72,15 @@ struct Change: Identifiable, Equatable {
     let remote: Stamp?
     var moveFrom: String? = nil
     var moved: Stamp? = nil
+
+    // Conflict preferences choose between two existing versions. Only a
+    // deliberate review choice may propagate a deletion in a conflict.
+    func resolution(in job: Job, overrides: [String:Resolution]) -> Resolution {
+        if let choice = overrides[path] { return choice }
+        guard action == .conflict, local != nil, remote != nil,
+              job.settings.mode == .twoWay || job.settings.mode == .custom else { return .keepBoth }
+        return job.settings.defaultConflictAction ?? .keepBoth
+    }
 }
 struct Plan {
     let job: Job
@@ -122,6 +131,7 @@ struct SyncSettings: Codable, Equatable {
     var reverse = false
     var exclusions: [String] = []
     var inclusions: [String]?
+    var defaultConflictAction: Resolution? // Older pairs default to Keep both.
     var keepRuns: Int? = nil
     // Older pairs lack this key and retain their original full-history behavior.
     var vaultMode: VaultMode? = .protect

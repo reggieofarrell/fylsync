@@ -18,7 +18,7 @@ private struct Library: Codable {
 }
 
 enum FylSyncSheet: String, Identifiable {
-    case add, rename, history, drive, confirm, settings, vault
+    case add, rename, history, drive, confirm, settings, vault, conflicts
     var id: String { rawValue }
 }
 
@@ -73,9 +73,17 @@ final class FylSyncModel: ObservableObject {
     @Published private var library = Library()
     @Published private(set) var selected: UUID?
     @Published private(set) var plan: Plan?
-    @Published var resolutions = [String: Resolution]()
+    @Published private(set) var conflictBatch: ConflictBatch?
+    private var priorResolutions: [String:Resolution]?
+    var canUndoBatch: Bool { priorResolutions != nil && idle && plan != nil }
+    @Published var resolutions = [String: Resolution]() {
+        didSet { priorResolutions = nil }
+    }
     @Published var sheet: FylSyncSheet? {
-        didSet { if sheet != oldValue { resetFileUse() } }
+        didSet {
+            if sheet != oldValue { resetFileUse() }
+            if oldValue == .conflicts && sheet != .conflicts { conflictBatch = nil }
+        }
     }
     @Published var confirmRemove = false
     @Published var error: String?
@@ -339,6 +347,7 @@ final class FylSyncModel: ObservableObject {
     }
 
     private func clear() {
+        if sheet == .conflicts { sheet = nil }
         error = nil
         plan = nil
         completed = nil
@@ -373,6 +382,30 @@ final class FylSyncModel: ObservableObject {
         try SyncService.checkLocation(updated.pairs[index])
         sheet = nil
         if save(updated) { clear() }
+    }
+
+    func reviewConflicts(visible: Set<String>) {
+        guard idle, let plan, plan.job == job,
+              let batch = ConflictBatch(plan: plan, visible: visible, resolutions: resolutions) else { return }
+        conflictBatch = batch
+        sheet = .conflicts
+    }
+
+    func resolveConflicts(_ id: UUID, choices: [ConflictGroup:Resolution], includeHidden: Bool = false) {
+        guard sheet == .conflicts, !busy, let batch = conflictBatch, batch.id == id,
+              let plan, plan.job == job, plan.job == batch.job, plan.token == batch.token,
+              resolutions == batch.original, batch.allChecked.allSatisfy({ !plan.skipped.contains($0.path) }) else { return }
+        let edits = batch.edits(choices, includeHidden: includeHidden)
+        guard !edits.isEmpty else { return }
+        // Publish once, even for thousands of conflicts. No sync starts here.
+        resolutions = resolutions.merging(edits) { _, new in new }
+        priorResolutions = batch.original
+        sheet = nil
+    }
+
+    func undoBatch() {
+        guard canUndoBatch, let priorResolutions else { return }
+        resolutions = priorResolutions
     }
 
     func selectChanges(_ selection: ChangeSelection) {
@@ -552,7 +585,7 @@ final class FylSyncModel: ObservableObject {
         sheet = nil
         let choices = Dictionary(uniqueKeysWithValues: plan.selectedChanges.compactMap { change -> (String, Resolution)? in
             guard change.action == .conflict else { return nil }
-            return (change.path, resolutions[change.path] ?? .keepBoth)
+            return (change.path, change.resolution(in: plan.job, overrides: resolutions))
         })
         clear()
         run(plan.changes.isEmpty ? "Saving comparison" : "Syncing folders", detail: "Checking for open files…") { progress, cancelled, statistics in

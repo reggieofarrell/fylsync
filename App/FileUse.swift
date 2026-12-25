@@ -21,7 +21,7 @@ struct UsageTarget: Hashable {
                                        label: job.isDrive ? path : title + " · " + path, changesFile: changesFile))
         }
         for change in plan.changes where !plan.skipped.contains(change.path) {
-            let action = change.effective(choices[change.path] ?? .keepBoth)
+            let action = change.effective(change.resolution(in: job, overrides: choices))
             if let old = change.moveFrom {
                 add(action == .download, old, changesFile: true)
                 add(action == .upload, change.path, changesFile: false)

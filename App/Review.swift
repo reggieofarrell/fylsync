@@ -38,7 +38,64 @@ enum ChangeSelection {
     case all, none, only(Set<String>), include(Set<String>, Bool)
 }
 
+// A missing copy needs an explicit restore/delete decision. Preferring a
+// version for two-sided edits must never propagate a deletion elsewhere.
+enum ConflictGroup: CaseIterable {
+    case both, localOnly, remoteOnly
+
+    var choices: [Resolution] {
+        switch self {
+        case .both: return Resolution.allCases
+        case .localOnly: return [.keepBoth, .keepRemote]
+        case .remoteOnly: return [.keepBoth, .keepLocal]
+        }
+    }
+
+    func title(_ job: Job) -> String {
+        switch self {
+        case .both: return "Different versions"
+        case .localOnly: return job.isDrive ? "Only on this Mac" : "Only in left folder"
+        case .remoteOnly: return job.isDrive ? "Only on Google Drive" : "Only in right folder"
+        }
+    }
+}
+
+struct ConflictBatch: Identifiable {
+    let id = UUID()
+    let job: Job
+    let token: String
+    let items: [Change]
+    let allChecked: [Change]
+    let original: [String:Resolution]
+
+    init?(plan: Plan, visible: Set<String>, resolutions: [String:Resolution]) {
+        allChecked = plan.changes.filter { $0.action == .conflict && !plan.skipped.contains($0.path) }
+        guard !allChecked.isEmpty else { return nil }
+        items = allChecked.filter { visible.contains($0.path) }
+        job = plan.job
+        token = plan.token
+        original = resolutions
+    }
+
+    func edits(_ choices: [ConflictGroup:Resolution], includeHidden: Bool = false) -> [String:Resolution] {
+        var edits = [String:Resolution]()
+        for item in includeHidden ? allChecked : items {
+            let group = item.conflictGroup
+            guard let choice = choices[group], group.choices.contains(choice),
+                  choice != item.resolution(in: job, overrides: original) else { continue }
+            edits[item.path] = choice
+        }
+        return edits
+    }
+}
+
 extension Change {
+    var conflictGroup: ConflictGroup {
+        if local == nil { return .remoteOnly }
+        if remote == nil { return .localOnly }
+        return .both
+    }
+
     func effective(_ resolution: Resolution) -> Action {
         guard action == .conflict else { return action }
         switch resolution {
@@ -51,8 +108,8 @@ extension Change {
     func choice(_ resolution: Resolution, job: Job) -> String {
         switch resolution {
         case .keepBoth: return local == nil || remote == nil ? "Restore file" : "Keep both"
-        case .keepLocal: return local == nil ? "Delete on right" : "Use \(job.leftTitle)"
-        case .keepRemote: return remote == nil ? "Delete on left" : "Use \(job.rightTitle)"
+        case .keepLocal: return local == nil ? (job.isDrive ? "Delete on Drive" : "Delete on right") : "Use \(job.leftTitle)"
+        case .keepRemote: return remote == nil ? (job.isDrive ? "Delete on Mac" : "Delete on left") : "Use \(job.rightTitle)"
         }
     }
 
@@ -180,7 +237,7 @@ struct ReviewCounts {
             }
             if item.local != nil && item.remote == nil { leftOnly += 1 }
             if item.remote != nil && item.local == nil { rightOnly += 1 }
-            let choice = resolutions[item.path] ?? .keepBoth
+            let choice = item.resolution(in: plan.job, overrides: resolutions)
             if item.action == .conflict {
                 conflicts += 1
                 if choice == .keepBoth, item.local != nil, item.remote != nil {

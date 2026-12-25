@@ -167,6 +167,7 @@ private struct FylSyncWindow: View {
             case .history: HistoryView(model: model)
             case .vault: if let job = model.job { VaultView(model: model, job: job) }
             case .settings: if let job = model.job { PairSettingsView(model: model, job: job) }
+            case .conflicts: if let batch = model.conflictBatch { ConflictReview(model: model, batch: batch) }
             case .confirm: if let plan = model.plan { Confirmation(model: model, plan: plan) }
             }
         }

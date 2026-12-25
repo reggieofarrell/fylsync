@@ -293,6 +293,101 @@ struct ModelTests {
         model.remove()
     }
 
+    static func testBulkConflicts(_ root: URL) async throws {
+        let left = root.appendingPathComponent("BatchLeft"), right = root.appendingPathComponent("BatchRight")
+        for dir in [left,right] { try files.createDirectory(at: dir, withIntermediateDirectories: false) }
+        func put(_ dir: URL, _ name: String, _ text: String) throws {
+            try Data(text.utf8).write(to: dir.appendingPathComponent(name), options: .atomic)
+        }
+        func read(_ dir: URL, _ name: String) -> String? {
+            try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
+        }
+        let names = ["A","B","C","Unchecked","OnlyLeft","OnlyRight"]
+        let job = Job(name:"Batch",local:left.path,remote:right.path,isDrive:false)
+        let original = FylSyncModel(demo:false)
+        original.addOrRename(job)
+        for name in names { try put(left,name,"original-" + name) }
+        _ = try await preview(original)
+        try await commit(original)
+        for name in names {
+            try put(left,name,"local-" + name)
+            try put(right,name,"remote-" + name)
+        }
+        try files.removeItem(at:left.appendingPathComponent("OnlyRight"))
+        try files.removeItem(at:right.appendingPathComponent("OnlyLeft"))
+        try put(left,"Plain","upload")
+        let old = try await preview(original)
+        try check(ReviewCounts(old,[:]).keepBoth == 4,"older pairs still default to keep both")
+        var settings = job.settings
+        settings.defaultConflictAction = .keepLocal
+        original.sheet = .settings
+        try original.saveSettings(settings,for:job)
+        let model = FylSyncModel(demo:false)
+        model.select(job.id)
+        let plan = try await preview(model)
+        let counts = ReviewCounts(plan,[:])
+        try check(plan.job.settings.defaultConflictAction == .keepLocal && plan.token != old.token,"preference survives restart, invalidates old comparison")
+        try check(counts.conflicts == 6 && counts.replaceRight == 4 && counts.keepBoth == 0 && counts.deletes == 0,"preferred local version, missing files restored")
+        try check(plan.changes.filter { ReviewFilter.conflict.includes($0,resolution:.keepLocal) }.count == 6,"conflicts stay visible")
+        try check(UsageTarget.sync(plan,[:]).contains { $0.url == right.appendingPathComponent("A") && $0.changesFile },"usage check follows default")
+        model.selectChanges(.none)
+        model.reviewConflicts(visible:Set(names))
+        try check(model.sheet == nil && model.conflictBatch == nil,"no unchecked batch")
+        model.selectChanges(.all)
+        model.selectChanges(.include(["Unchecked"],false))
+        model.resolutions["B"] = .keepBoth
+        model.resolutions["Unchecked"] = .keepRemote
+        let single = model.resolutions
+        let visible: Set<String> = ["A","B","Plain","Unchecked","unrelated"]
+        model.reviewConflicts(visible:visible)
+        let cancelled = model.conflictBatch!
+        try check(Set(cancelled.items.map(\.path)) == ["A","B"] && cancelled.allChecked.count == 5,"scope excludes ordinary, skipped and filtered rows")
+        model.sheet = nil
+        try check(model.conflictBatch == nil && model.resolutions == single,"cancel preserves choices")
+        model.reviewConflicts(visible:visible)
+        let current = model.conflictBatch!
+        model.resolveConflicts(cancelled.id, choices:[.both:.keepRemote])
+        try check(model.resolutions == single && model.sheet == .conflicts,"ignore stale sheet")
+        model.resolveConflicts(current.id, choices:[.both:.keepRemote])
+        try check(model.canUndoBatch && model.resolutions == ["A":.keepRemote,"B":.keepRemote,"Unchecked":.keepRemote],"current results only, existing row choices replaced")
+        try check(read(left,"A") == "local-A" && read(right,"B") == "remote-B" && !model.busy,"batch never syncs immediately")
+        model.undoBatch()
+        try check(model.resolutions == single && !model.canUndoBatch,"undo restores exact individual choices")
+        model.reviewConflicts(visible:[])
+        let all = model.conflictBatch!
+        try check(all.items.isEmpty && all.edits([.both:.keepRemote]).isEmpty,"empty results never silently expand")
+        try check(all.edits([.localOnly:.keepLocal,.remoteOnly:.keepRemote],includeHidden:true).isEmpty,"invalid missing-side actions ignored")
+        model.resolveConflicts(all.id,choices:[.both:.keepRemote,.localOnly:.keepRemote],includeHidden:true)
+        let updated = ReviewCounts(model.plan!,model.resolutions)
+        try check(updated.replaceLeft == 3 && updated.deleteLeft == 1 && updated.deleteRight == 0 && updated.conflicts == 5,"all checked including filtered conflicts, deletion only on explicit choice")
+        try check(model.plan?.skipped == ["Unchecked"] && model.resolutions["Plain"] == nil,"nonconflicts and checkboxes stay intact")
+        model.sheet = .confirm
+        model.apply()
+        try check(!model.busy && model.sheet == .confirm && read(left,"OnlyLeft") != nil,"destructive sync consent still required")
+        model.sheet = nil
+        model.resolutions["A"] = .keepLocal
+        try check(!model.canUndoBatch,"later row edit supersedes undo")
+        try await commit(model)
+        try check(read(right,"A") == "local-A" && read(left,"B") == "remote-B" && read(left,"C") == "remote-C","bulk plus per-file override executed")
+        try check(read(left,"OnlyLeft") == nil && read(left,"OnlyRight") == "remote-OnlyRight","explicit delete and default restore")
+        try check(read(left,"Unchecked") == "local-Unchecked" && read(right,"Unchecked") == "remote-Unchecked" && read(right,"Plain") == "upload","skips and ordinary transfer preserved")
+        let next = try await preview(model)
+        try check(next.changes.count == 1 && ReviewCounts(next,model.resolutions).replaceRight == 1,"bulk choices expire, preference persists")
+        settings.defaultConflictAction = .keepRemote
+        model.sheet = .settings
+        try model.saveSettings(settings, for: next.job)
+        let remote = try await preview(model)
+        try check(ReviewCounts(remote,[:]).replaceLeft == 1,"prefer right")
+        try await commit(model)
+        try check(read(left,"Unchecked") == "remote-Unchecked","preferred right executed")
+        model.remove()
+        let sample = Change(path:"single",action:.conflict,local:plan.local["A"],remote:plan.remote["A"])
+        let rows = (0..<10000).map { Change(path:"Set/\($0)",action:.conflict,local:sample.local,remote:sample.remote) }
+        let many = Plan(job:plan.job,changes:rows,local:[:],remote:[:],token:"large",initial:false)
+        let bulk = ConflictBatch(plan:many,visible:Set(rows.map(\.path)),resolutions:[:])!
+        try check(bulk.edits([.both:.keepBoth]).count == rows.count && bulk.edits([.both:.keepLocal]).isEmpty,"10,000 conflict choices and no-ops")
+    }
+
     static func testUpdates() async throws {
         let suite = "org.fylsync.tests." + UUID().uuidString
         let store = UserDefaults(suiteName: suite)!
@@ -512,6 +607,7 @@ struct ModelTests {
         try await testSelectionAndSettings(parent)
         try await testVaultControls(parent)
         try await testFileUse(parent)
+        try await testBulkConflicts(parent)
         try put(library,"invalid JSON")
         let broken = FylSyncModel(demo: false)
         broken.addOrRename(job)

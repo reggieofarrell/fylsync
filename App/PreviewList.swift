@@ -10,7 +10,7 @@ struct PreviewList: View {
         let counts = ReviewCounts(plan, model.resolutions)
         let all = ReviewCounts(plan, model.resolutions, includeUnchecked: true)
         let items = plan.changes.filter {
-            filter.includes($0, resolution: model.resolutions[$0.path] ?? .keepBoth)
+            filter.includes($0, resolution: $0.resolution(in: plan.job, overrides: model.resolutions))
                 && (query.isEmpty || $0.path.localizedCaseInsensitiveContains(query) || $0.moveFrom?.localizedCaseInsensitiveContains(query) == true)
         }
         let visible = Set(items.map(\.path))
@@ -24,7 +24,18 @@ struct PreviewList: View {
                 Text("Changes").font(.system(size: 17, weight: .semibold)).fixedSize().layoutPriority(2)
                 Text("\(plan.changes.count)").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                     .padding(.horizontal, 7).padding(.vertical, 2).background(.quaternary, in: Capsule()).fixedSize().layoutPriority(2)
-                Spacer()
+                if all.conflicts > 0 {
+                    Button("Resolve conflicts (\(counts.conflicts))…") { model.reviewConflicts(visible: visible) }
+                        .controlSize(.small).fixedSize()
+                        .disabled(counts.conflicts == 0 || !model.idle)
+                        .help("Set choices for checked conflicts in the current results or across the comparison.")
+                    if model.canUndoBatch {
+                        Button { model.undoBatch() } label: {
+                            Label("Undo bulk resolution", systemImage: "arrow.uturn.backward").labelStyle(.iconOnly)
+                        }.controlSize(.small).help("Undo the last bulk conflict resolution")
+                    }
+                }
+                Spacer(minLength: 0)
                 ViewThatFits(in: .horizontal) {
                     filters(all).pickerStyle(.segmented).controlSize(.small).fixedSize()
                     filters(all).pickerStyle(.menu).frame(width: 165)
@@ -73,7 +84,7 @@ struct PreviewList: View {
                                 ChangeLine(job: plan.job, item: item, included: Binding(
                                     get: { !plan.skipped.contains(item.path) },
                                     set: { model.selectChanges(.include([item.path], $0)) }), resolution: Binding(
-                                    get: { model.resolutions[item.path] ?? .keepBoth },
+                                    get: { item.resolution(in: plan.job, overrides: model.resolutions) },
                                     set: { model.resolutions[item.path] = $0 }))
                             }
                         }
@@ -187,7 +198,7 @@ private struct ChangeLine: View {
                 } else if item.action == .conflict {
                     Menu {
                         Text("Conflicting changes")
-                        ForEach(choices, id: \.self) { choice in
+                        ForEach(item.conflictGroup.choices, id: \.self) { choice in
                             Button { resolution = choice } label: {
                                 if resolution == choice {
                                     Label(item.choice(choice, job: job), systemImage: "checkmark")
@@ -223,12 +234,6 @@ private struct ChangeLine: View {
         .background(hovering ? Color.inkBlue.opacity(0.045) : .clear)
         .overlay(alignment: .bottom) { Divider().padding(.leading, 18) }
         .onHover { hovering = $0 }
-    }
-
-    private var choices: [Resolution] {
-        if item.local == nil { return [.keepBoth, .keepLocal] }
-        if item.remote == nil { return [.keepBoth, .keepRemote] }
-        return Resolution.allCases
     }
 
     private func stamp(_ version: Stamp?, alignment: Alignment) -> some View {

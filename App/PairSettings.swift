@@ -89,6 +89,18 @@ struct PairSettingsView: View {
             Picker("Sync mode", selection: $draft.mode) {
                 ForEach(SyncMode.allCases, id: \.self) { Text($0.label).tag($0) }
             }.pickerStyle(.segmented).labelsHidden()
+            if draft.mode == .twoWay || draft.mode == .custom {
+                Picker("Default conflict action", selection: Binding(
+                    get: { draft.defaultConflictAction ?? .keepBoth },
+                    set: { draft.defaultConflictAction = $0 == .keepBoth ? nil : $0 })) {
+                    Text("Keep both").tag(Resolution.keepBoth)
+                    Text("Use \(job.leftTitle)").tag(Resolution.keepLocal)
+                    Text("Use \(job.rightTitle)").tag(Resolution.keepRemote)
+                }
+                Text("Conflicts stay flagged in Compare. You can change each choice before syncing. If one copy is missing, the default is to restore the surviving file.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Divider()
+            }
             switch draft.mode {
             case .twoWay:
                 Label("Use changes from both folders", systemImage: "arrow.left.arrow.right")

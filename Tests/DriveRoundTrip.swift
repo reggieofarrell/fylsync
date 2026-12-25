@@ -217,6 +217,30 @@ import Foundation
         try check(next.changes.first(where:{$0.path == relocated})?.moveFrom == renamed, "partner incoming move")
         try sync(next)
         try check(try read(b,relocated) == Data([7]) && preview(b).changes.isEmpty, "cross-folder move converged")
+        // Saved preferences influence the suggested action, never the
+        // classification. An explicit choice for a single path still wins.
+        for (index, preference) in [Resolution.keepLocal, .keepRemote].enumerated() {
+            var preferred = a
+            preferred.settings.defaultConflictAction = preference
+            let localBytes = Data([UInt8(21 + index)]), driveBytes = Data([UInt8(31 + index)])
+            for path in [relocated, "small-file"] {
+                try put(a, path, localBytes)
+                try put(b, path, driveBytes)
+            }
+            try sync(preview(b))
+            let conflicts = try preview(preferred)
+            try check(conflicts.changes.count == 2 && conflicts.changes.allSatisfy { $0.action == .conflict },
+                      "Drive preferences preserve both conflict rows")
+            let override: Resolution = preference == .keepLocal ? .keepRemote : .keepLocal
+            _ = try session(preferred).execute(conflicts,[relocated:override])
+            try sync(preview(b))
+            for client in [a,b] {
+                try check(try read(client,relocated) == (preference == .keepLocal ? driveBytes : localBytes) &&
+                          read(client,"small-file") == (preference == .keepLocal ? localBytes : driveBytes),
+                          "per-file override and saved Drive preference converge")
+            }
+        }
+        print("PASS – both Drive conflict preferences with a per-file override")
         var filtered = a
         filtered.settings.exclusions = ["*.asd", "Backup/"]
         try put(filtered, "ignored.asd", Data([1]))

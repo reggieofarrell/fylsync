@@ -33,6 +33,24 @@ struct LayoutTests {
         precondition(none != partial && partial != original && model.plan?.selectedCount == 4)
         _ = try capture(PairDetail(model:model, job:job).frame(width:764,height:555), "compact")
         _ = try capture(Confirmation(model:model, plan:model.plan!), "confirm")
+        var preferred = job
+        preferred.settings.defaultConflictAction = .keepLocal
+        _ = try capture(PairSettingsView(model:model, job:preferred), "conflict-settings")
+        let sample = model.plan!.changes[0]
+        let conflicts = [
+            sample,
+            Change(path:"Backup/Recent.wav", action:.conflict, local:sample.local, remote:nil),
+            Change(path:"Mix/Original.wav", action:.conflict, local:nil, remote:sample.remote),
+            Change(path:"Mix/Session.als", action:.conflict, local:sample.local, remote:sample.remote),
+            Change(path:"Hidden", action:.conflict, local:sample.local, remote:sample.remote)
+        ]
+        let pending = Plan(job:preferred,changes:conflicts,local:[:],remote:[:],token:"demo",initial:false)
+        let batch = ConflictBatch(plan: pending, visible:Set(conflicts.dropLast().map(\.path)), resolutions:[:])!
+        _ = try capture(ConflictReview(model:model, batch:batch, choices:[.both:.keepRemote,.localOnly:.keepRemote,.remoteOnly:.keepLocal]), "conflict-review")
+        model.reviewConflicts(visible: [sample.path])
+        model.resolveConflicts(model.conflictBatch!.id, choices:[.both:.keepLocal])
+        _ = try capture(PairDetail(model:model, job:job).frame(width:764,height:555), "conflict-undo")
+        model.undoBatch()
         let usage = FileUseReport(matches: [
             .init(pid: 100, app: "Audio Editor", file: "Samples/Imported/Session audio.wav", writable: true),
             .init(pid: 101, app: "Preview", file: "Reference sheet.pdf", writable: false),
@@ -113,7 +131,8 @@ struct LayoutTests {
         _ = try capture(DrivePicker(browser:browser,picked:{ _ in }), "picker-dark")
         model.sampleFileUse(FileUseReport(unavailable:true))
         _ = try capture(Confirmation(model:model, plan:model.plan!), "check-unavailable")
-        print("FylSync layout: 29 sample screens rendered, selection changed")
+        let count = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".png") }.count
+        print("FylSync layout: \(count) sample screens rendered, selection changed")
     }
 }
 #endif

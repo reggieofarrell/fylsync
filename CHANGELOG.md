@@ -2,6 +2,11 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.9.1 — 2026-12-25 (build 16)
+
+- Set a default conflict action for each folder pair. Compare still flags every conflict, and missing copies default to restoring the surviving file.
+- Resolve checked conflicts together, either across the comparison or within filtered results. Review affected filenames, choose separately for missing copies and undo the last batch before syncing.
+
 ## 0.9.0 — 2026-12-24 (build 15)
 
 - Connect multiple Google accounts through Personal mode. Each account has its own Keychain entry. Choose the account for each Drive folder pair and see its email when reviewing a sync.
