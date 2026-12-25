@@ -1,0 +1,660 @@
+// FylSync. GPL-3.0. Manual, content-based, fail-closed reconciliation.
+// No sync state is placed in the project or shared with another client.
+import Foundation
+import Darwin
+
+func foldName(_ s: String) -> String {
+    s.precomposedStringWithCanonicalMapping.folding(options: [.caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+}
+private func overlaps(_ a: String, _ b: String) -> Bool {
+    let x = foldName(a), y = foldName(b)
+    return x == y || x.utf8.starts(with: (y + "/").utf8) || y.utf8.starts(with: (x + "/").utf8)
+}
+private let fm = FileManager.default
+func makePrivate(_ url: URL) throws {
+    var pending = [String]()
+    var location = url
+    var st = stat()
+    while lstat(location.path, &st) != 0 {
+        guard errno == ENOENT, location.path != "/" else { throw posixFailure("Cannot access",location.path) }
+        pending.append(location.lastPathComponent)
+        location.deleteLastPathComponent()
+    }
+    if !pending.isEmpty {
+        var pin = try Descriptor(open(location.path, O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_RDONLY),location.path)
+        for part in pending.reversed() {
+            guard mkdirat(pin.raw, part, 0o700) == 0 || errno == EEXIST else { throw posixFailure("Cannot create folder",part) }
+            guard fsync(pin.raw) == 0 else { throw posixFailure("Cannot flush recovery directory",part) }
+            pin = try Descriptor(openat(pin.raw, part, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY),part)
+        }
+    }
+    let folder = try Descriptor(open(url.path, O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_RDONLY), url.path)
+    let s = try folder.info()
+    guard s.st_uid == geteuid() && s.st_mode & 0o022 == 0 else { throw FylSyncError("Unsafe recovery folder permissions. Check \(url.path).") }
+}
+private func encode<T: Encodable>(_ object: T) throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
+    return try encoder.encode(object)
+}
+func persist(_ data: Data, _ url: URL) throws {
+    let dir = url.deletingLastPathComponent()
+    let fd = try Descriptor(open(dir.path, O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_RDONLY), dir.path)
+    let name = ".persist-" + UUID().uuidString
+    let temp = try Descriptor(openat(fd.raw, name, O_CREAT | O_EXCL | O_CLOEXEC | O_WRONLY | O_NOFOLLOW, 0o600), name)
+    defer { unlinkat(fd.raw, name, 0) }
+    try temp.writeAll(data)
+    guard renameat(fd.raw, name, fd.raw, url.lastPathComponent) == 0, fsync(fd.raw) == 0 else { throw posixFailure("Cannot save", url.path) }
+}
+func exclusive<T>(_ root: URL, _ run: () throws -> T) throws -> T {
+    try makePrivate(root)
+    let lock = try Descriptor(open(root.appendingPathComponent("sync.lock").path, O_RDWR | O_CREAT | O_NOFOLLOW_ANY | O_CLOEXEC, 0o600), "sync.lock")
+    guard flock(lock.raw, LOCK_EX | LOCK_NB) == 0 else { throw FylSyncError("Another FylSync operation is running. Try again when it finishes.") }
+    return try withExtendedLifetime(lock) { try run() }
+}
+private func isHash(_ s: String) -> Bool {
+    s.utf8.count == 64 && s.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+}
+private func validateTree(_ paths: Set<String>) throws {
+    var mapped = [String:String]()
+    for path in paths {
+        try validatePath(path)
+        var p = ""
+        for piece in path.split(separator: "/") {
+            if paths.contains(p) { throw FylSyncError("File and folder share the path \(p). Resolve this first.") }
+            p = p.isEmpty ? String(piece) : p + "/" + piece
+            let key = foldName(p)
+            if let other = mapped[key] {
+                guard other == p else { throw FylSyncError("Ambiguous case or spelling: \(other) and \(p).") }
+            } else { mapped[key] = p }
+        }
+    }
+}
+private struct Baseline: Codable {
+    let job: UUID
+    let left: String
+    let right: String
+    let files: [String:String]
+    let revision: UUID
+    // Optional so a pre-0.1.1 local history remains readable. Remember Drive
+    // identity independent of name and checksum. A partial listing is not a delete.
+    var remoteTokens: [String:String]? = nil
+    // A skipped conflict from an interrupted run must survive saving other paths.
+    var uncertain: [String]? = nil
+}
+private func loadBaseline(_ job: Job, storage: URL, left: String, right: String?) throws -> Baseline? {
+    let url = storage.appendingPathComponent(job.id.uuidString + ".state.json")
+    var s = stat()
+    if lstat(url.path, &s) != 0 {
+        if errno == ENOENT { return nil }
+        throw posixFailure("Cannot read history for", job.name)
+    }
+    guard s.st_mode & S_IFMT == S_IFREG && s.st_nlink == 1 else { throw FylSyncError("Unsafe comparison history.") }
+    let state = try JSONDecoder().decode(SignedState.self, from: Data(contentsOf: url))
+    let base = state.body
+    guard try sha256(encode(base)) == state.checksum, base.job == job.id,
+          base.left == left, right == nil || base.right == right, base.files.values.allSatisfy(isHash) else {
+        throw FylSyncError("The saved history or a paired folder has changed identity. Review both original folders before setting up a new pair.")
+    }
+    return base
+}
+// A restore never authenticates to Drive. Verify the destination Mac's folder
+// against the same saved identity used by the comparison engine.
+func checkRestoreRoot(_ job: Job, disk: Disk) throws {
+    guard !overlaps(disk.path, SyncService.home.resolvingSymlinksInPath().path),
+          try loadBaseline(job, storage: SyncService.home, left: disk.identity, right: nil) != nil else {
+        throw FylSyncError("The original folder could not be verified. Check the pair or use Show in Finder.")
+    }
+}
+private struct Pending: Codable {
+    let job: UUID
+    let leftID: String
+    let rightID: String
+    let previous: UUID?
+    let next: UUID
+    let before: [String: Before]
+    struct Before: Codable {
+        let local: Stamp?
+        let remote: Stamp?
+        let unresolved: Bool
+    }
+}
+private struct SavedPending: Codable {
+    let value: Pending
+    let checksum: String
+}
+private struct SignedState: Codable {
+    let body: Baseline
+    let checksum: String
+}
+private struct Target: Codable {
+    enum Side: String, Codable { case local = "Local", remote = "Remote" }
+    let side: Side
+    let path: String
+    let prior: Stamp?
+    let sourceSide: Side?
+    let sourcePath: String?
+    let source: Stamp?
+    var moveFrom: String? = nil
+    var moved: Stamp? = nil
+}
+private struct Log: Codable {
+    let start: Date
+    let steps: [Target]
+    let priorRevision: UUID?
+    var phase: String
+    var finished: Int
+    // Only needed when a stopped run completed out of order. On a crash
+    // the preflight intent still protects every possibly affected path.
+    var confirmedIndices: [Int]? = nil
+}
+private struct Snapshots {
+    let base: Baseline?
+    let plan: Plan
+    let stopped: Pending?
+}
+enum SyncService {
+    static var home: URL {
+        #if FYLSYNC_TESTS
+        return URL(fileURLWithPath: ProcessInfo.processInfo.environment["FYLSYNC_TEST_HOME"]!, isDirectory: true).standardizedFileURL
+        #else
+        return fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FylSync", isDirectory: true)
+        #endif
+    }
+    static func vault(for job: Job) -> URL { home.appendingPathComponent("Recovery/\(job.id.uuidString)", isDirectory: true) }
+    static func compare(_ job: Job, progress: @escaping Report, cancelled: @escaping Cancelled) throws -> Plan {
+        try exclusive(home) {
+            let (local, remote) = try openPair(job, cancelled)
+            return try Session(job, local, remote, progress, cancelled).inspect().plan
+        }
+    }
+    static func apply(_ plan: Plan, resolutions: [String: Resolution], progress: @escaping Report, cancelled: @escaping Cancelled,
+                      statistics: @escaping (TransferStats) -> Void = { _ in }) throws -> URL {
+        try exclusive(home) {
+            let (local, remote) = try openPair(plan.job, cancelled)
+            return try Session(plan.job, local, remote, progress, cancelled).execute(plan, resolutions, statistics: statistics)
+        }
+    }
+    private static func openPair(_ j: Job, _ cancelled: @escaping Cancelled) throws -> (Endpoint,Endpoint) {
+        let a = try Disk(j.local, cancelled: cancelled)
+        let appRoot = home.resolvingSymlinksInPath().path
+        guard !overlaps(a.path, appRoot) else { throw FylSyncError("Choose a folder separate from FylSync’s data.") }
+        if j.isDrive { return (a, try GoogleDrive(folder: j.remote, cancelled: cancelled)) }
+        let b = try Disk(j.remote, cancelled: cancelled)
+        guard !overlaps(a.path, b.path), !overlaps(b.path, appRoot), a.identity != b.identity else {
+            throw FylSyncError("Choose two separate folders. Neither can contain the other or FylSync’s data.")
+        }
+        return (a,b)
+    }
+}
+
+struct Session {
+    private let job: Job
+    private let a: Endpoint
+    private let b: Endpoint
+    private let progress: Report
+    private let cancelled: Cancelled
+    private let storage: URL
+    private let exclusions: Exclusions
+    private var pendingURL: URL { storage.appendingPathComponent(job.id.uuidString + ".pending.json") }
+    private var stateURL: URL { storage.appendingPathComponent(job.id.uuidString + ".state.json") }
+    init(_ j: Job, _ left: Endpoint, _ right: Endpoint, _ progress: @escaping Report, _ cancelled: @escaping Cancelled,
+         storage: URL = SyncService.home) {
+        self.storage = storage
+        let exclusions = Exclusions(j.settings)
+        self.exclusions = exclusions
+        (left as? Disk)?.excludes = exclusions.excludes
+        (right as? Disk)?.excludes = exclusions.excludes
+        (right as? GoogleDrive)?.excludes = exclusions.excludes
+        (right as? GoogleDrive)?.onTransfer = progress
+        job = j; a = left; b = right; self.progress = progress; self.cancelled = cancelled
+    }
+    private func checkpoint() throws { if cancelled() { throw CancellationError() } }
+    private func baseline() throws -> Baseline? {
+        try loadBaseline(job, storage: storage, left: a.identity, right: b.identity)
+    }
+    private func pending(_ baseline: Baseline?) throws -> Pending? {
+        var st = stat()
+        if lstat(pendingURL.path, &st) != 0 {
+            if errno == ENOENT { return nil }
+            throw posixFailure("Cannot read the previous run for", job.name)
+        }
+        guard st.st_mode & S_IFMT == S_IFREG, st.st_nlink == 1 else {
+            throw FylSyncError("Unsafe record of a previous sync.")
+        }
+        let box = try JSONDecoder().decode(SavedPending.self, from: Data(contentsOf: pendingURL))
+        let entry = box.value
+        guard try sha256(encode(entry)) == box.checksum, entry.job == job.id,
+              entry.leftID == a.identity && entry.rightID == b.identity else {
+            throw FylSyncError("Sync recovery record or folder identity changed. Check saved originals before proceeding.")
+        }
+        // The baseline rename is the commit point. A crash during cleanup
+        // after this point cannot turn a successful sync into a second apply.
+        if baseline?.revision == entry.next { return nil }
+        guard baseline?.revision == entry.previous else {
+            throw FylSyncError("Unexpected sync history. Check the version vault before continuing.")
+        }
+        return entry
+    }
+    private func confirmMissingDriveFile(_ path: String, _ base: Baseline?, _ right: [String:Stamp]) throws {
+        guard job.isDrive else { return }
+        guard let drive = b as? GoogleDrive, let token = base?.remoteTokens?[path], let digest = base?.files[path] else {
+            throw FylSyncError("No saved Drive identity for \(path). Stopped to protect the local copy. Review the original folder and its sharing permissions.")
+        }
+        try drive.verifyDisappearance(of: path, previousToken: token, previousDigest: digest, current: right)
+    }
+    private func scan(_ endpoint: Endpoint, _ title: String) throws -> [String:Stamp] {
+        try checkpoint()
+        progress(title,0,0)
+        let files = try endpoint.scan()
+        guard files.values.allSatisfy({ isHash($0.digest) && !$0.token.isEmpty && $0.size >= 0 }) else {
+            throw FylSyncError("Invalid or incomplete file metadata in \(title).")
+        }
+        return files
+    }
+    func compare() throws -> Plan { try inspect().plan }
+    fileprivate func inspect() throws -> Snapshots {
+        try checkpoint()
+        guard !a.identity.isEmpty, !b.identity.isEmpty, a.identity != b.identity else { throw FylSyncError("The two folders must have separate identities.") }
+        try job.settings.validate()
+        let base = try baseline()
+        let old = (base?.files ?? [:]).filter { !exclusions.excludes($0.key, false) }
+        let uncertain = Set(base?.uncertain ?? [])
+        let stopped = try pending(base)
+        let left = try scan(a,"Checking this Mac"), right = try scan(b,job.isDrive ? "Checking Google Drive" : "Checking the second folder")
+        try checkpoint()
+        progress("Comparing file content",0,0)
+        let all = Set(old.keys).union(left.keys).union(right.keys)
+        try validateTree(all)
+        let operations = try fylsyncTreePlan(old, left, right)
+        guard Set(operations.keys) == all else { throw FylSyncError("The comparison returned incomplete results. Nothing was applied.") }
+        var changes = [Change]()
+        var ignored = 0
+        for path in all.sorted() {
+            let l = left[path]?.digest, r = right[path]?.digest, v = old[path]
+            // Independently check every C++ decision. No operation is inferred from a missing row.
+            var action: Action
+            if job.isDrive && l != nil && r == nil && v != nil {
+                try confirmMissingDriveFile(path,base,right)
+            }
+            switch operations[path] {
+            case 0 where l == r: continue
+            case 1 where l != nil && l != r && v == r: action = .upload
+            case 2 where r != nil && r != l && v == l: action = .download
+            case 3 where r == nil && l != nil && v == l: action = .deleteLocal
+            case 4 where l == nil && r != nil && v == r: action = .deleteRemote
+            case 5 where l != r && l != v && r != v: action = .conflict
+            default: throw FylSyncError("Ambiguous comparison at \(path). No changes were made.")
+            }
+            guard let proposed = job.settings.action(action, left: l != nil, right: r != nil) else {
+                ignored += 1
+                continue
+            }
+            action = uncertain.contains(path) ? .conflict : proposed
+            if let before = stopped?.before[path], before.unresolved ||
+               before.local != left[path] || before.remote != right[path] {
+                // A writer may have reverted a previous partial write to the
+                // baseline content. A digest-only comparison would overwrite
+                // their newer decision. Never silently choose a winner.
+                action = .conflict
+            }
+            changes.append(Change(path: path, action: action, local: left[path], remote: right[path]))
+        }
+        changes = coalesceMoves(changes, baseline: old, left: left, right: right,
+                                driveTokens: base?.remoteTokens, isDrive: job.isDrive)
+        let id = try sha256(encode([job.id.uuidString, a.identity, b.identity, base?.revision.uuidString ?? "first",
+                                    stopped?.next.uuidString ?? "clean", sha256(encode(job.settings))]))
+        let refresh = all.contains { p in
+            guard left[p]?.digest == right[p]?.digest else { return false }
+            return old[p] != left[p]?.digest || (job.isDrive && base?.remoteTokens?[p] != right[p]?.token)
+        }
+        let initial = base == nil || (changes.isEmpty && (stopped != nil || refresh))
+        return Snapshots(base: base, plan: Plan(job: job, changes: changes, local: left, remote: right,
+                                               token: id, initial: initial, interrupted: stopped != nil,
+                                               ignoredCount: ignored, driveName: (b as? GoogleDrive)?.projectTitle), stopped: stopped)
+    }
+    private func targets(_ plan: Plan, _ choices: [String:Resolution]) throws -> [Target] {
+        var list: [Target] = []
+        var names = Set(plan.local.keys).union(plan.remote.keys)
+        var taken = Set(names.map(foldName))
+        for change in plan.selectedChanges {
+            let p = change.path, l = change.local, r = change.remote
+            if let from = change.moveFrom, let previous = change.moved {
+                let toLocal = change.action == .download
+                // A Drive-side rename reuses the identical local original for
+                // recovery. A local rename already has the old file on disk.
+                let side: Target.Side = toLocal ? .local : .remote
+                let localCopy = job.isDrive && !toLocal
+                list.append(Target(side: side, path: p, prior: nil, sourceSide: localCopy ? .local : side,
+                                   sourcePath: localCopy ? p : from, source: localCopy ? l : previous,
+                                   moveFrom: from, moved: previous))
+                continue
+            }
+            let toRight = Target(side: .remote, path: p, prior: r, sourceSide: l == nil ? nil : .local, sourcePath: l == nil ? nil : p, source: l)
+            let toLeft = Target(side: .local, path: p, prior: l, sourceSide: r == nil ? nil : .remote, sourcePath: r == nil ? nil : p, source: r)
+            switch change.action {
+            case .upload, .deleteRemote: list.append(toRight)
+            case .download, .deleteLocal: list.append(toLeft)
+            case .conflict:
+                switch choices[p] ?? .keepBoth {
+                case .keepLocal: list.append(toRight)
+                case .keepRemote: list.append(toLeft)
+                case .keepBoth:
+                    if l == nil { list.append(toLeft); continue }
+                    guard let r else { list.append(toRight); continue }
+                    let ns = p as NSString, ext = ns.pathExtension
+                    var suffix = 0, sibling: String
+                    repeat {
+                        suffix += 1
+                        let label = " (Remote " + r.digest.prefix(8) + (suffix == 1 ? "" : "-\(suffix)") + ")"
+                        sibling = ns.deletingPathExtension + label + (ext.isEmpty ? "" : "." + ext)
+                    } while taken.contains(foldName(sibling))
+                    try validatePath(sibling)
+                    guard !exclusions.excludes(sibling,false) else {
+                        throw FylSyncError("The Keep Both filename is excluded. Change the filter or conflict decision first.")
+                    }
+                    names.insert(sibling); taken.insert(foldName(sibling))
+                    for side: Target.Side in [.local, .remote] {
+                        list.append(Target(side: side, path: sibling, prior: nil, sourceSide: .remote, sourcePath: p, source: r))
+                    }
+                    list.append(toRight)
+                }
+            }
+        }
+        try validateTree(names)
+        // Create both copies before replacing anything. Delete only after all transfers.
+        func order(_ t: Target) -> Int { t.source == nil ? 2 : t.prior == nil ? 0 : 1 }
+        return list.sorted { order($0) < order($1) }
+    }
+    func execute(_ preview: Plan, _ choices: [String:Resolution],
+                 statistics: @escaping (TransferStats) -> Void = { _ in }) throws -> URL {
+        let snap = try inspect(), plan = snap.plan
+        guard preview.job == job, preview.driveName == plan.driveName, preview.token == plan.token, preview.local == plan.local, preview.remote == plan.remote,
+              preview.changes == plan.changes, preview.initial == plan.initial, preview.interrupted == plan.interrupted else {
+            throw FylSyncError("Files or history changed after review. Compare again before syncing.")
+        }
+        guard preview.ignoredCount == plan.ignoredCount,
+              preview.skipped.isSubset(of: Set(plan.changes.map(\.path))),
+              plan.changes.isEmpty || !preview.selectedChanges.isEmpty else {
+            throw FylSyncError("Choose at least one reviewed change before syncing.")
+        }
+        let selected = preview.selectedChanges
+        let steps = try targets(preview, choices)
+        var originals: [(Target.Side,String,Stamp)] = []
+        var total: Int64 = 0
+        func count(_ bytes: Int64) throws {
+            let (sum, overflow) = total.addingReportingOverflow(bytes)
+            guard !overflow else { throw FylSyncError("Transfer total is too large. Choose fewer files.") }
+            total = sum
+        }
+        for c in selected {
+            if let move = c.moveFrom, let prior = c.moved {
+                if c.action == .download { originals.append((.local,move,prior)) }
+                else if job.isDrive, let local = c.local { originals.append((.local,c.path,local)) }
+                else { originals.append((.remote,move,prior)) }
+            } else {
+                if let local = c.local { originals.append((.local,c.path,local)) }
+                if let remote = c.remote {
+                    originals.append((.remote,c.path,remote))
+                    if job.isDrive { try count(remote.size) }
+                }
+            }
+        }
+        for t in steps where t.moveFrom == nil && (!job.isDrive || t.side == .remote) {
+            if let source = t.source { try count(source.size) }
+        }
+        let meter = TransferMeter(total: total, report: statistics)
+        let drive = b as? GoogleDrive
+        let disks = [a,b].compactMap { $0 as? Disk }
+        defer {
+            drive?.onBlock = nil
+            for d in disks { d.onChunk = nil }
+        }
+        let store = storage.appendingPathComponent("Recovery/\(job.id.uuidString)", isDirectory: true)
+        let run = store.appendingPathComponent("\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(12))", isDirectory: true)
+        try makePrivate(run)
+        let journal = run.appendingPathComponent("Review.json")
+        var log = Log(start: Date(), steps: steps, priorRevision: snap.base?.revision, phase: "Preparing recovery copies", finished: 0)
+        try persist(encode(log), journal)
+        var completed = IndexSet()
+        func copyPath(_ side: Target.Side, _ path: String) -> URL { run.appendingPathComponent(side.rawValue, isDirectory: true).appendingPathComponent(path) }
+        func origin(_ side: Target.Side) -> Endpoint { side == .local ? a : b }
+        let cache = storage.appendingPathComponent("Transfers/\(job.id.uuidString)", isDirectory: true)
+        if job.isDrive { try makePrivate(cache) }
+        do {
+            // Capture every original (both sides of conflicts) before the first write.
+            var cursor = 0
+            var captured = 0
+            while cursor < originals.count {
+                var end = cursor + 1
+                if drive?.allowsParallelTransfers == true, originals[cursor].0 == .remote {
+                    while end < originals.count, originals[end].0 == .remote { end += 1 }
+                }
+                try TransferPool.run(cursor..<end, drive: drive, starting: { i in
+                    try checkpoint()
+                    progress("Saving originals · \(originals[i].1)", captured, originals.count)
+                }, perform: { i, worker, lane in
+                    let (side, path, stamp) = originals[i]
+                    let url = copyPath(side, path)
+                    try makePrivate(url.deletingLastPathComponent())
+                    if side == .remote, let worker {
+                        meter.begin(path, "Downloading", stamp.size, lane: lane)
+                        worker.onBlock = { meter.block($0, $1, lane: lane) }
+                        defer { worker.onBlock = nil }
+                        try worker.capture(path, expected: stamp, stage: url, cache: cache)
+                        meter.end(lane: lane)
+                    } else {
+                        try origin(side).capture(path, expected: stamp, stage: url, cache: cache)
+                    }
+                }, confirmed: { _ in captured += 1 })
+                cursor = end
+            }
+            if !steps.isEmpty {
+                // The network read phase may have been long. Revalidate before mutation.
+                let current = try inspect().plan
+                guard current.local == plan.local, current.remote == plan.remote, current.token == plan.token else {
+                    throw FylSyncError("A file changed while saving originals. Compare again.")
+                }
+            }
+            var left = plan.local.mapValues(\.digest), right = plan.remote.mapValues(\.digest)
+            log.phase = "Applying"
+            try persist(encode(log), journal)
+            // Publish an intent before issuing any mutation. On a crash the
+            // subsequent comparison cannot mistake an uncertain path for a
+            // simple one-sided edit, including on failure of a second attempt.
+            let revision = UUID()
+            let unresolved = Set(selected.filter { $0.action == .conflict }.map(\.path))
+            let affected = Set(steps.map(\.path) + steps.compactMap(\.moveFrom))
+            var before = snap.stopped?.before ?? [:]
+            for path in affected {
+                before[path] = Pending.Before(local: plan.local[path], remote: plan.remote[path],
+                                              unresolved: unresolved.contains(path))
+            }
+            let intent = Pending(job:job.id, leftID:a.identity, rightID:b.identity, previous:snap.base?.revision,
+                                 next:revision, before:before)
+            try checkpoint()
+            try persist(encode(SavedPending(value:intent,checksum:sha256(encode(intent)))), pendingURL)
+            func apply(_ step: Target, _ worker: GoogleDrive?, _ lane: Int) throws {
+                func endpoint(_ side: Target.Side) -> Endpoint {
+                    if side == .remote, let worker { return worker }
+                    return origin(side)
+                }
+                let dest = endpoint(step.side)
+                let priorCopy = try step.prior.map {
+                    try StagedFile(copyPath(step.side, step.path), stamp: $0, cancelled: cancelled)
+                }
+                try checkpoint()
+                if let from = step.moveFrom, let prior = step.moved,
+                   let sourcePath = step.sourcePath, let side = step.sourceSide, let stamp = step.source {
+                    let saved = try StagedFile(copyPath(side, sourcePath), stamp: stamp, cancelled: cancelled)
+                    let counterpart = step.side == .local ? b : a
+                    guard let new = (step.side == .local ? plan.remote : plan.local)[step.path],
+                          new.digest == prior.digest, new.size == prior.size else {
+                        throw FylSyncError("Missing reviewed move source.")
+                    }
+                    func checkMove() throws {
+                        if let disk = counterpart as? Disk {
+                            try disk.requireAbsent(from)
+                            try disk.requireCurrent(step.path, expected: new)
+                        } else if let cloud = counterpart as? GoogleDrive {
+                            try confirmMissingDriveFile(from,snap.base,plan.remote)
+                            try cloud.requireCurrent(step.path,expected:new)
+                        }
+                        try saved.check()
+                        try checkpoint()
+                    }
+                    try checkMove()
+                    let result: Stamp
+                    if let disk = dest as? Disk {
+                        result = try disk.move(from,to:step.path,expected:prior,recheck:checkMove)
+                    } else if let cloud = dest as? GoogleDrive {
+                        result = try cloud.move(from,to:step.path,expected:prior,recheck:checkMove)
+                    } else { throw FylSyncError("Endpoint cannot move this file.") }
+                    guard result.digest == prior.digest, result.size == prior.size else { throw FylSyncError("Moved file changed.") }
+                    if step.side == .local { left[from] = nil } else { right[from] = nil }
+                } else {
+                    try fylsyncExecute(toLeft: step.side == .local, hasSource: step.source != nil, hasPrior: step.prior != nil, copy: {
+                        guard let stamp = step.source, let from = step.sourceSide, let path = step.sourcePath else {
+                            throw FylSyncError("Missing source in reviewed operation.")
+                        }
+                        try autoreleasepool {
+                            let url = copyPath(from, path)
+                            let staged = try StagedFile(url, stamp: stamp, cancelled: cancelled)
+                            let source = endpoint(from)
+                            func current() throws {
+                                if let disk = source as? Disk { try disk.requireCurrent(path,expected:stamp) }
+                                if let drive = source as? GoogleDrive { try drive.requireCurrent(path,expected:stamp) }
+                                try priorCopy?.check()
+                                try staged.check()
+                                try checkpoint()
+                            }
+                            try current()
+                            if let cloud = dest as? GoogleDrive {
+                                meter.begin(step.path, "Uploading", stamp.size, lane: lane)
+                                cloud.onBlock = { meter.block($0, $1, lane: lane) }
+                            } else if !job.isDrive, let disk = dest as? Disk {
+                                meter.begin(step.path, "Copying", stamp.size)
+                                disk.onChunk = meter.add
+                            }
+                            defer {
+                                worker?.onBlock = nil
+                                if !job.isDrive { (dest as? Disk)?.onChunk = nil }
+                            }
+                            let wrote = try dest.install(staged, to: step.path, expected: step.prior, cache: cache, recheck: current)
+                            meter.end(lane: lane)
+                            guard wrote.digest == stamp.digest, wrote.size == stamp.size else { throw FylSyncError("Write verification failed at \(step.path).") }
+                            if let disk = dest as? Disk { try disk.compareToStage(step.path, expected: wrote, stage: url) }
+                        }
+                    }, remove: {
+                        guard let prior = step.prior, step.source == nil, step.sourceSide == nil,
+                              step.sourcePath == nil else { throw FylSyncError("Invalid delete request.") }
+                        func stillMissing() throws {
+                            if step.side == .local && job.isDrive {
+                                if snap.base?.files[step.path] != nil {
+                                    try confirmMissingDriveFile(step.path,snap.base,plan.remote)
+                                } else if let drive {
+                                    // A reviewed reverse mirror or explicit choice can remove a
+                                    // local-only file that has never existed in Drive.
+                                    try drive.requireAbsent(step.path)
+                                } else { throw FylSyncError("Drive unavailable for removal check.") }
+                            } else if let disk = (step.side == .local ? b : a) as? Disk {
+                                try disk.requireAbsent(step.path)
+                            }
+                            try priorCopy?.check()
+                            try checkpoint()
+                        }
+                        try stillMissing()
+                        if let disk = dest as? Disk {
+                            try disk.remove(step.path, expected: prior, recheck: stillMissing)
+                        } else {
+                            try dest.remove(step.path, expected: prior)
+                        }
+                    })
+                }
+            }
+
+            // Only plain creates on opposite endpoints can run together.
+            // Keep conflict decisions, folder creation, moves, overwrites and
+            // deletes in the engine's original order, with a join at each boundary.
+            func independent(_ t: Target) -> Bool {
+                guard let drive, drive.allowsParallelTransfers, a is Disk,
+                      t.moveFrom == nil, t.prior == nil, t.source != nil,
+                      t.sourcePath == t.path, !unresolved.contains(t.path) else { return false }
+                if t.side == .local { return t.sourceSide == .remote }
+                return t.sourceSide == .local && drive.hasPinnedParent(t.path)
+            }
+            cursor = 0
+            while cursor < steps.count {
+                var end = cursor + 1
+                if independent(steps[cursor]) {
+                    while end < steps.count, steps[end].side == steps[cursor].side,
+                          independent(steps[end]) { end += 1 }
+                }
+                try TransferPool.run(cursor..<end, drive: drive, starting: { i in
+                    try checkpoint()
+                    progress("Applying · \(steps[i].path)", log.finished, steps.count)
+                }, perform: { i, worker, lane in
+                    try apply(steps[i], worker, lane)
+                }, confirmed: { i in
+                    let step = steps[i]
+                    if step.side == .local { left[step.path] = step.source?.digest }
+                    else { right[step.path] = step.source?.digest }
+                    completed.insert(i)
+                    log.finished += 1
+                    if log.finished % 100 == 0 {
+                        try persist(Data(String(log.finished).utf8),run.appendingPathComponent("LastCheckpoint.txt"))
+                    }
+                })
+                cursor = end
+            }
+            let l = try scan(a, "Verifying local files"), r = try scan(b, "Verifying the second folder")
+            guard affected.allSatisfy({ left[$0] == right[$0] }), l.mapValues(\.digest) == left, r.mapValues(\.digest) == right else {
+                throw FylSyncError("Final verification found a difference. Compare again before continuing.")
+            }
+            try checkpoint()
+            guard try baseline()?.revision == snap.base?.revision else { throw FylSyncError("History changed during sync.") }
+            guard try pending(snap.base)?.next == revision else { throw FylSyncError("The recovery record changed during sync.") }
+            // Never turn an unchecked, filtered or policy-skipped difference
+            // into an agreement. Only advance paths proven equal on both sides.
+            var files = snap.base?.files ?? [:]
+            var tokens = snap.base?.remoteTokens ?? [:]
+            var uncertain = Set(snap.base?.uncertain ?? [])
+            let observed = Set(files.keys).union(left.keys).union(right.keys).union(before.keys).union(uncertain)
+            for path in observed {
+                if !exclusions.excludes(path,false), left[path] == right[path] {
+                    files[path] = left[path]
+                    tokens[path] = r[path]?.token
+                    uncertain.remove(path)
+                } else if let old = snap.stopped?.before[path],
+                          old.unresolved || old.local != l[path] || old.remote != r[path] || exclusions.excludes(path,false) {
+                    uncertain.insert(path)
+                }
+            }
+            let newState = Baseline(job: job.id, left: a.identity, right: b.identity, files: files, revision: revision,
+                                    remoteTokens: job.isDrive ? tokens : nil,
+                                    uncertain: uncertain.isEmpty ? nil : uncertain.sorted())
+            let state = SignedState(body: newState, checksum: try sha256(encode(newState)))
+            log.phase = "Verified"
+            try persist(encode(log),journal)
+            try persist(encode(state), stateURL)
+            // A stale record with next == revision is harmless if cleanup fails.
+            _ = unlink(pendingURL.path)
+            var warning: String?
+            if !steps.isEmpty && storage == SyncService.home {
+                do { try Retention.finish(run:run, job:job, keep:job.settings.keepRuns) }
+                catch { warning = "Sync verified. Version cleanup was incomplete. " + error.localizedDescription }
+            }
+            meter.finished(warning:warning)
+            progress("Verified reviewed changes",1,1)
+            return run
+        } catch {
+            if completed != IndexSet(integersIn: 0..<log.finished) {
+                log.confirmedIndices = Array(completed)
+            }
+            log.phase = "Stopped · " + error.localizedDescription
+            try? persist(encode(log),journal)
+            let message = error is CancellationError ? "Stopped by request." : error.localizedDescription
+            throw FylSyncError("\(message)\n\(log.finished) of \(steps.count) operations confirmed. Some changes may already be on disk. Review recovery copies and compare again.\n\(run.path)")
+        }
+    }
+}

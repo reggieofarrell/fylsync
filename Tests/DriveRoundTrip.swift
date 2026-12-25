@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Real Disk, GoogleDrive, C++ planner, recovery and state. Only HTTP is fake.
+import Foundation
+
+#if !FYLSYNC_TESTS || !DRIVE_ROUND_TRIP
+#error("Run Tests/drive-roundtrip.sh with a disposable test home.")
+#endif
+
+@main struct DriveRoundTrip {
+    static func main() throws {
+        let fm = FileManager.default
+        let temp = SyncService.home.deletingLastPathComponent()
+        precondition(temp.lastPathComponent.hasPrefix("Drive-roundtrip-"))
+        try testResumeFaults(temp)
+        let fake = FixtureDrive()
+        fake.items["als"] = nil // Empty shared folder on both pages.
+        let link = "https://drive.google.com/drive/folders/shared?resourcekey=key1"
+
+        func client(_ name: String) throws -> Job {
+            let folder = temp.appendingPathComponent(name)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            return Job(name: name, local: folder.path, remote: link, isDrive: true)
+        }
+        let a = try client("fixture")
+        let b = try client("collaborator")
+        var applying: (() -> Void)?
+        func session(_ job: Job) throws -> Session {
+            let local = try Disk(job.local, cancelled: { false })
+            let remote = try GoogleDrive(folder: job.remote, transport: fake, access: { job.name })
+            return Session(job, local, remote, { message, _, _ in
+                if message.hasPrefix("Applying") { applying?() }
+            }, { false })
+        }
+        func preview(_ job: Job) throws -> Plan { try session(job).compare() }
+        @discardableResult func sync(_ plan: Plan) throws -> URL {
+            try session(plan.job).execute(plan, [:])
+        }
+        func check(_ condition: @autoclosure () throws -> Bool, _ name: String) throws {
+            guard try condition() else { throw FylSyncError("FAILED: " + name) }
+        }
+        func fails(_ operation: () throws -> Void, _ text: String) throws {
+            do { try operation() }
+            catch where error.localizedDescription.contains(text) { return }
+            throw FylSyncError("Expected refusal: " + text)
+        }
+        func url(_ job: Job, _ file: String) -> URL { URL(fileURLWithPath: job.local).appendingPathComponent(file) }
+        func put(_ job: Job, _ file: String, _ bytes: Data) throws {
+            let path = url(job, file)
+            try fm.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: path, options: .atomic)
+        }
+        func read(_ job: Job, _ file: String) throws -> Data { try Data(contentsOf: url(job, file)) }
+        let set = "Project/Set.als"
+        let sample = "Project/Samples/Imported/Snare's e\u{301}.wav"
+        let empty = "Project/Empty"
+        let wave = Data((0...255).map { UInt8($0) })
+        try check(try preview(a).changes.isEmpty, "empty remote and local")
+        try put(a, set, Data([1]))
+        try put(a, sample, wave)
+        try put(a, empty, Data())
+        let initial = try preview(a)
+        try check(initial.changes.count == 3 && initial.changes.allSatisfy { $0.action == .upload }, "initial upload")
+        try check(fake.writes == 0, "preview never writes")
+        try sync(initial)
+        try check(fake.items.count == 7, "three project folders and three ordinary files under the root")
+        let inbound = try preview(b)
+        try check(inbound.changes.count == 3 && inbound.changes.allSatisfy { $0.action == .download }, "partner download")
+        try sync(inbound)
+        try check(try read(b, set) == Data([1]) && read(b, sample) == wave && read(b, empty).isEmpty, "exact files")
+        let sampleID = fake.items.values.first { $0.bytes == wave }!.id
+        fake.omitted = [sampleID]
+        let writesBeforeOmission = fake.writes
+        for code in [403, 404, 0] {
+            fake.denied[sampleID] = code == 0 ? nil : code
+            try fails({ _ = try preview(b) }, "Cannot verify the Drive removal")
+            try check(try read(b, sample) == wave && fake.writes == writesBeforeOmission,
+                      "invisible original must not become a proposed deletion")
+        }
+        fake.omitted = []
+        try check(try preview(b).changes.isEmpty, "sharing restored without false deletion")
+        try put(b, set, Data([2]))
+        try sync(preview(b))
+        try sync(preview(a))
+        try check(try read(a, set) == Data([2]), "return edit")
+        try put(a, set, Data([3]))
+        let stale = try preview(a)
+        try put(b, set, Data([4]))
+        try sync(preview(b))
+        try fails({ try sync(stale) }, "changed after review")
+        let conflict = try preview(a)
+        try check(conflict.changes.map(\.action) == [.conflict], "concurrent edits")
+        let vault = try sync(conflict)
+        try sync(preview(b))
+        let copy = "Project/Set (Remote " + sha256(Data([4])).prefix(8) + ").als"
+        for job in [a, b] {
+            try check(try read(job, set) == Data([3]) && read(job, copy) == Data([4]), "conflict preserves both")
+        }
+        try check(try Data(contentsOf: vault.appendingPathComponent("Remote/" + set)) == Data([4]), "recovery copy")
+        try fm.removeItem(at: url(a, sample))
+        let deletion = try preview(a)
+        try check(deletion.changes.map(\.action) == [.deleteRemote], "delete preview")
+        fake.forbidTrash = true
+        try fails({ try sync(deletion) }, "Trash")
+        fake.forbidTrash = false
+        try sync(preview(a))
+        try check(fake.items.values.filter(\.trashed).count == 1, "exactly one Trash item")
+        let removePartner = try preview(b)
+        try check(removePartner.changes.map(\.action) == [.deleteLocal], "remove on partner")
+        applying = { fake.denied[sampleID] = 403 }
+        try fails({ try sync(removePartner) }, "Cannot verify the Drive removal")
+        try check(try read(b, sample) == wave && fake.denied[sampleID] == 403, "final removal check on permission loss")
+        applying = nil
+        fake.denied = [:]
+        let archive = try sync(preview(b))
+        try check(try Data(contentsOf: archive.appendingPathComponent("Local/" + sample)) == wave, "reversible deletion")
+        try put(a, set, Data([5]))
+        fake.race = true
+        try fails({ try sync(preview(a)) }, "Drive changed")
+        fake.race = false
+        try check(try preview(a).changes.map(\.action) == [.upload], "412 leaves previous history")
+        fake.loseNextWrite = true
+        try fails({ try sync(preview(a)) }, "response lost")
+        let writes = fake.writes
+        let retry = try preview(a)
+        try check(retry.changes.isEmpty && retry.initial && retry.interrupted, "ambiguous success requires new baseline")
+        try sync(retry)
+        try sync(preview(b))
+        try check(try read(b, set) == Data([5]) && fake.writes == writes, "no duplicate write")
+        let setID = fake.items.values.first { $0.title == "Set.als" }!.id
+        fake.items[setID]!.title = "Renamed.als"
+        fake.items[setID]!.version += 1
+        for job in [a, b] {
+            let rename = try preview(job)
+            let previousRequests = fake.mediaRequests
+            try check(rename.changes.count == 1 && rename.changes[0].moveFrom == set && rename.changes[0].action == .download,
+                      "same Drive ID visible elsewhere in the project")
+            try sync(rename)
+            try check(fake.mediaRequests == previousRequests, "inbound metadata rename used no media")
+            try check(try read(job, "Project/Renamed.als") == Data([5]) && !fm.fileExists(atPath: url(job, set).path),
+                      "verified rename preserved on both Macs")
+        }
+        try check(try preview(a).changes.isEmpty && preview(b).changes.isEmpty, "both clients converge")
+        fake.items[setID]!.bytes = Data([6])
+        fake.items[setID]!.version += 1
+        let staged = try preview(b)
+        try check(staged.changes.map(\.action) == [.download], "stage remote edit")
+        applying = {
+            fake.items[setID]!.bytes = Data([7])
+            fake.items[setID]!.version += 1
+        }
+        try fails({ try sync(staged) }, "Drive changed")
+        applying = nil
+        try check(try read(b, "Project/Renamed.als") == Data([5]) && fake.items[setID]?.bytes == Data([7]),
+                  "remote source changed after staging, both live copies preserved")
+        let recover = try preview(b)
+        try check(recover.interrupted, "staged source change requires fresh review")
+        _ = try session(b).execute(recover, ["Project/Renamed.als": .keepRemote])
+        try sync(preview(a))
+        try check(try read(a, "Project/Renamed.als") == Data([7]) && read(b, "Project/Renamed.als") == Data([7]),
+                  "explicit fresh review recovers the latest version")
+        // A local move into another project subfolder uses one metadata
+        // change on the existing file ID. Unchecking it excludes BOTH paths.
+        let renamed = "Project/Renamed.als"
+        let relocated = "Project/Samples/Export/Final.als"
+        try fm.createDirectory(at:url(a,relocated).deletingLastPathComponent(),withIntermediateDirectories:true)
+        try fm.moveItem(at:url(a,renamed),to:url(a,relocated))
+        try put(a,"small-file",Data([14,15]))
+        var partialMove = try preview(a)
+        try check(partialMove.changes.first(where:{$0.path == relocated})?.moveFrom == renamed, "outgoing move")
+        partialMove.skipped = [relocated]
+        try sync(partialMove)
+        try check(fake.items[setID]?.title == "Renamed.als", "move skipped as a unit")
+        let retryMove = try preview(a)
+        let requests = fake.mediaRequests
+        try check(retryMove.changes.count == 1 && retryMove.changes[0].moveFrom == renamed, "skipped move preserved")
+        var stats = [TransferStats]()
+        _ = try session(a).execute(retryMove,[:],statistics:{ stats.append($0) })
+        try check(fake.mediaRequests == requests && fake.items[setID]?.title == "Final.als" &&
+                  stats.last?.total == 0 && stats.last?.warning == nil, "metadata-only outbound move retained identity")
+        let next = try preview(b)
+        try check(next.changes.first(where:{$0.path == relocated})?.moveFrom == renamed, "partner incoming move")
+        try sync(next)
+        try check(try read(b,relocated) == Data([7]) && preview(b).changes.isEmpty, "cross-folder move converged")
+        var filtered = a
+        filtered.settings.exclusions = ["*.asd", "Backup/"]
+        try put(filtered, "ignored.asd", Data([1]))
+        try put(filtered, "Project/Backup/hidden.als", Data([2]))
+        try check(try preview(filtered).changes.isEmpty,"local exclusions")
+        try put(b,"Project/Backup/remote-only.als",Data([10]))
+        try sync(preview(b))
+        try check(try preview(filtered).changes.isEmpty,"Drive exclusions")
+        print("PASS – metadata moves in both directions without media transfer, compound selection, Drive filters")
+        print("Drive round trip passed — two client histories, nested files, empty files, conflicts, revocation, omitted items, verified renames, Trash, stale previews, HTTP 412 and lost response recovery")
+    }
+}

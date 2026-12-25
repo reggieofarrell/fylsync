@@ -1,0 +1,77 @@
+#if FYLSYNC_LAYOUT_TESTS
+import AppKit
+import SwiftUI
+
+// Render the real SwiftUI views offscreen. No saved pairs or account are opened.
+@main @MainActor
+struct LayoutTests {
+    static func main() throws {
+        let app = NSApplication.shared
+        app.appearance = NSAppearance(named: .aqua)
+        let model = FylSyncModel(demo: true)
+        let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["FYLSYNC_LAYOUT_DIR"]!)
+        func capture<V: View>(_ view: V, _ name: String) throws -> Data {
+            let host = NSHostingView(rootView: view.background(Color.canvas))
+            host.frame.size = host.fittingSize
+            guard host.frame.size.width > 0, host.frame.size.width <= 940,
+                  host.frame.size.height > 0, host.frame.size.height <= 710,
+                  let image = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+                throw FylSyncError("Invalid layout for " + name)
+            }
+            host.cacheDisplay(in: host.bounds, to: image)
+            guard let png = image.representation(using:.png, properties:[:]) else { throw FylSyncError("Rendering failed") }
+            try png.write(to: directory.appendingPathComponent(name + ".png"), options: .withoutOverwriting)
+            return png
+        }
+        let job = model.job!
+        let original = try capture(PairDetail(model:model, job:job).frame(width:910,height:690), "full")
+        model.selectChanges(.none)
+        let none = try capture(PairDetail(model:model, job:job).frame(width:910,height:690), "none")
+        precondition(original != none && model.plan?.selectedCount == 0)
+        model.selectChanges(.only(Set(model.plan!.changes.prefix(4).map(\.path))))
+        let partial = try capture(PairDetail(model:model, job:job).frame(width:910,height:690), "partial")
+        precondition(none != partial && partial != original && model.plan?.selectedCount == 4)
+        _ = try capture(PairDetail(model:model, job:job).frame(width:764,height:555), "compact")
+        _ = try capture(Confirmation(model:model, plan:model.plan!), "confirm")
+        let usage = FileUseReport(matches: [
+            .init(pid: 100, app: "Audio Editor", file: "Samples/Imported/Session audio.wav", writable: true),
+            .init(pid: 101, app: "Preview", file: "Reference sheet.pdf", writable: false),
+            .init(pid: 100, app: "Audio Editor", file: "Mix.project", writable: true)
+        ])
+        model.sampleFileUse(usage)
+        _ = try capture(Confirmation(model:model, plan:model.plan!), "in-use")
+        model.sampleFileUse(FileUseReport())
+        var custom = job
+        custom.settings.mode = .custom
+        custom.settings.keepRuns = 10
+        custom.settings.exclusions = ["Backup/", "*.asd", "**/*.tmp"]
+        _ = try capture(PairSettingsView(model:model, job: custom), "settings")
+        _ = try capture(PairSettingsView(model:model, job: custom, section:.exclusions), "exclusions")
+        _ = try capture(PairSettingsView(model:model, job: custom, section:.vault), "retention")
+        let stats = TransferStats(file:"Project/Samples/Recorded/take-01.wav", activeFiles:4, fileBytes:7_500_000,
+            fileTotal:16_000_000, transferred:710_000_000, total:1_000_000_000, bytesPerSecond:3_900_000, remainingSeconds:74, phase:"Upload")
+        let work = WorkStatus(operation:"Syncing folders", detail:"Applying changes · 12 of 24", statistics:stats)
+        _ = try capture(WorkProgress(model:model,status:work).frame(width:700,height:360), "progress")
+        _ = try capture(DriveSettings(preview:model), "advanced")
+        _ = try capture(PairEditor(model:model), "new")
+        let browser = FolderBrowser()
+        browser.sample()
+        _ = try capture(DrivePicker(browser:browser,picked:{ _ in }), "picker")
+        model.openVault()
+        let chosen = model.vault.items.first(where: { $0.deleted })!
+        _ = try capture(VaultView(model:model,job:job,selection:chosen.id), "vault")
+        model.reviewRestore(chosen)
+        _ = try capture(VaultView(model:model,job:job), "restore")
+        model.sampleFileUse(usage)
+        _ = try capture(VaultView(model:model,job:job), "restore-in-use")
+        model.backToVault()
+        model.sheet = nil
+        app.appearance = NSAppearance(named:.darkAqua)
+        _ = try capture(PairDetail(model:model, job:job).frame(width:910,height:690), "dark")
+        _ = try capture(DrivePicker(browser:browser,picked:{ _ in }), "picker-dark")
+        model.sampleFileUse(FileUseReport(unavailable:true))
+        _ = try capture(Confirmation(model:model, plan:model.plan!), "check-unavailable")
+        print("FylSync layout: 19 sample screens rendered, selection changed")
+    }
+}
+#endif

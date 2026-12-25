@@ -1,0 +1,143 @@
+import Foundation
+import CryptoKit
+
+struct FylSyncError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+func sha256(_ data: Data) -> String { hexDigest(SHA256.hash(data: data)) }
+func hexDigest<S: Sequence>(_ digest: S) -> String where S.Element == UInt8 {
+    let digits = Array("0123456789abcdef".utf8)
+    return String(decoding: digest.flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }, as: UTF8.self)
+}
+func ignoreName(_ name: String) -> Bool {
+    let n = name.lowercased()
+    return [".ds_store", ".localized", "_gsdata_", ".spotlight-v100", ".trashes", ".fseventsd", "icon\r"].contains(n) ||
+        n.hasPrefix("._") || n.hasPrefix(".fylsync-tmp-") ||
+        [".ffs_db", ".ffs_lock", ".ffs_tmp"].contains(where: n.hasSuffix)
+}
+func validatePath(_ path: String) throws {
+    guard path.utf8.count <= 3000 else { throw FylSyncError("Path is too long. Choose a more specific project folder.") }
+    for s in path.split(separator: "/", omittingEmptySubsequences: false) {
+        guard !s.isEmpty, s != ".", s != "..", s.utf8.count <= 255, !s.utf8.contains(47), !s.utf8.contains(58),
+              !s.utf8.contains(92), !s.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+              !ignoreName(String(s)) else { throw FylSyncError("Unsupported or unsafe path: \(path.debugDescription)") }
+    }
+}
+struct Stamp: Codable, Equatable {
+    let digest: String
+    let size: Int64
+    let token: String
+}
+protocol Endpoint: AnyObject {
+    var identity: String { get }
+    func scan() throws -> [String: Stamp]
+    func capture(_ path: String, expected: Stamp, stage: URL, cache: URL) throws
+    @discardableResult func install(_ source: StagedFile, to path: String, expected: Stamp?, cache: URL,
+                                    recheck: () throws -> Void) throws -> Stamp
+    func remove(_ path: String, expected: Stamp) throws
+}
+
+struct Job: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var name: String
+    var local: String // absolute filesystem path
+    var remote: String // absolute filesystem path or Drive URL / folder ID
+    var isDrive: Bool
+    var settings = SyncSettings()
+}
+enum Action: String, Codable, CaseIterable {
+    case upload, download, deleteLocal, deleteRemote, conflict
+}
+struct Change: Identifiable, Equatable {
+    var id: String { path }
+    let path: String
+    let action: Action
+    let local: Stamp?
+    let remote: Stamp?
+    var moveFrom: String? = nil
+    var moved: Stamp? = nil
+}
+struct Plan {
+    let job: Job
+    let changes: [Change]
+    let local: [String: Stamp]
+    let remote: [String: Stamp]
+    let token: String
+    let initial: Bool
+    var interrupted: Bool = false
+    var skipped: Set<String> = []
+    var ignoredCount = 0
+    var driveName: String? = nil
+    var selectedChanges: [Change] { changes.filter { !skipped.contains($0.path) } }
+}
+enum Resolution: String, CaseIterable, Codable {
+    case keepBoth, keepLocal, keepRemote
+}
+typealias Report = (_ message: String, _ completed: Int, _ total: Int) -> Void
+typealias Cancelled = () -> Bool
+// SyncService provides synchronous throwing functions to call on worker thread.
+// static var home: URL (app support / FylSync)
+// static func vault(for job: Job) -> URL
+// static func compare(_ job: Job, progress: @escaping Report, cancelled: @escaping Cancelled) throws -> Plan
+// static func apply(_ plan: Plan, resolutions: [String: Resolution], progress: @escaping Report, cancelled: @escaping Cancelled) throws -> URL  // run recovery folder
+// total == 0 means indeterminate. No changes but initial == true: require Apply to establish baseline.
+// When conflict has missing side keepBoth restores surviving file. keepLocal/keepRemote propagate deletion if that side is absent.
+
+enum SyncMode: String, Codable, CaseIterable { case twoWay, mirror, update, custom }
+enum CustomRule: String, Codable, CaseIterable { case left, right, skip, ask }
+struct SyncSettings: Codable, Equatable {
+    var mode: SyncMode = .twoWay
+    var reverse = false
+    var exclusions: [String] = []
+    var keepRuns: Int? = nil
+    var leftOnly: CustomRule = .left
+    var rightOnly: CustomRule = .right
+    var different: CustomRule = .ask
+
+    func validate() throws {
+        guard keepRuns.map({ (1...1000).contains($0) }) ?? true else {
+            throw FylSyncError("Choose between 1 and 1,000 verified versions or keep all.")
+        }
+        guard exclusions.count <= 200 else { throw FylSyncError("Use 200 or fewer exclusion patterns.") }
+        for rule in exclusions {
+            var rule = rule
+            if rule.hasPrefix("/") { rule.removeFirst() }
+            if rule.hasSuffix("/") { rule.removeLast() }
+            let parts = rule.split(separator: "/", omittingEmptySubsequences: false)
+            guard rule.utf8.count <= 512, parts.count <= 64,
+                  !rule.contains("\\"), !rule.contains("["), !rule.contains("]"),
+                  rule.rangeOfCharacter(from: .controlCharacters) == nil,
+                  parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && (!$0.contains("**") || $0 == "**") }) else {
+                throw FylSyncError("Invalid exclusion “\(rule)”. Use * or ? within names, ** between folders and / for paths.")
+            }
+        }
+    }
+}
+extension Job {
+    enum CodingKeys: String, CodingKey { case id, name, local, remote, isDrive, settings }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        local = try c.decode(String.self, forKey: .local)
+        remote = try c.decode(String.self, forKey: .remote)
+        isDrive = try c.decode(Bool.self, forKey: .isDrive)
+        settings = try c.decodeIfPresent(SyncSettings.self, forKey: .settings) ?? SyncSettings()
+        try settings.validate()
+    }
+}
+
+struct TransferStats: Equatable {
+    var file = ""
+    var activeFiles = 0
+    var fileBytes: Int64 = 0
+    var fileTotal: Int64 = 0
+    var transferred: Int64 = 0
+    var total: Int64 = 0
+    var bytesPerSecond: Double = 0
+    var remainingSeconds: Double?
+    var phase = ""
+    var warning: String?
+}

@@ -1,0 +1,72 @@
+# FylSync changelog
+
+The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
+
+## 0.6.2 — 2026-12-24 (build 9)
+
+- Established FylSync as a standalone Mac app with a dedicated bundle identifier, local library, recovery vault, transfer cache and Google Drive Keychain entry.
+- Updated the interface, diagnostics, build tools and source distribution. Retained the existing two-arrow icon and FreeFileSync credits.
+
+## 0.6.1 — 2026-12-24 (build 8)
+
+- Replaced the running-app warning with checks for open files involved in Sync and Version Vault restores. New downloads into an empty local folder no longer prompt about unrelated apps.
+- Show affected files by application and access mode. Added **Check Again**, **Sync Anyway** and **Restore Anyway**. Recheck before starting and require fresh review if a new file or process appears.
+- Removed editor-specific prompts and made the exclusion preset names generic. Existing patterns and saved pairs are unchanged.
+- Added tests with real file handles in separate processes and warning layouts in both themes.
+
+## 0.6.0 — 2026-12-24 (build 7)
+
+- Reuse network connections and transfer up to four independent files at a time for Google Drive uploads and downloads. Retained 8 MiB blocks and per-file resumable checkpoints.
+- Keep Drive folder creation, conflict decisions, replacements, moves and deletes ordered. Stop scheduling on failure and record out-of-order completions for review.
+- Show simultaneous transfers in the progress panel. Calculate aggregate speed using elapsed time and exclude resumed bytes.
+- Added offline tests for parallel transfers, rate limiting, interrupted downloads, damaged content and recovery.
+- Added this changelog to the source distribution and disk image.
+
+## 0.5.0 — 2026-12-24 (build 6)
+
+### Drive folder selection
+
+- Added a native macOS folder picker with **My Drive**, **Shared with me**, **Starred**, search, and navigation through nested folders. **New Folder** creates a folder in Drive as soon as you confirm.
+- Kept **Paste folder link** for Drive URLs and folder IDs. When connected, FylSync checks the folder and shows its name before saving a pair.
+- Made local paths open in Finder and Drive folder names open in the browser. Right-click a Drive name to copy its folder ID.
+
+### Existing pairs
+
+- Replaced raw Drive IDs in the pair view and sync review with folder names. FylSync shows the cached name while checking Drive on selection and refreshes it on comparison.
+- Preserved the original folder ID, custom pair label, and sync history across Drive renames and moves. A rename after review requires a fresh comparison.
+- Added warnings for offline, inaccessible, and trashed folders. A cached name alone cannot authorize a sync.
+
+## 0.4.0 — 2026-12-24 (build 5)
+
+- Added a searchable **Version Vault** with a **Deleted only** filter, save time, source, and size. **Show in Finder** remains available for older or interrupted runs.
+- Added **Restore** for individual files from verified runs. Review the local destination before restoring. If the original name is taken, **Restore a Copy** proposes a separate name.
+- Added checks for changed recovery data, replaced folders, and files that appear during restoration. Restore leaves the vault copy, the other endpoint, and the last sync baseline intact. Use **Compare** and **Sync** to share the result.
+
+## 0.3.0 — 2026-12-24 (build 4)
+
+- Added **Update**, **Mirror**, and **Custom** rules alongside **Two-way**. Each pair can exclude files and folders, with presets for Ableton analysis files and backup folders.
+- Added per-file selection and **Only results**. Deferred changes retain their previous sync history.
+- Recognized verified moves and renames. Eligible Drive moves preserve the file ID and avoid uploading the contents again.
+- Added transfer progress, average speed, and estimated time remaining. Added optional limits on how many verified recovery runs to keep. Older eligible runs go to Mac Trash.
+- Added the **Resume & rename** diagnostic and optional second-account checks. Improved verification when Drive updates file metadata during indexing.
+
+## 0.2.0 — 2026-12-24 (build 3)
+
+- Removed the 512 MiB per-file limit. FylSync streams file data in bounded chunks during staging, transfer, and verification.
+- Added resumable Drive uploads and downloads. After an interruption, compare and approve the sync again on the same Mac and pair. FylSync checks saved progress before reusing it. Local transfers restart.
+- Added destination write sizes to the sync review, including the extra copies created by **Keep both**.
+- Added tests for transfers beyond 4 GiB, interrupted requests, damaged checkpoints, and changes made during transfer.
+
+## 0.1.1 — 2026-12-24 (build 2)
+
+- Added Intel support alongside Apple silicon in a universal macOS app.
+- Recorded pending operations before writing so FylSync can flag conflicts after an interrupted sync. Added checks for late edits and reappearing files.
+- Started tracking Drive file IDs to distinguish confirmed removals from lost access. Missing or ambiguous evidence now stops a proposed local deletion.
+- Added a **Test connection** diagnostic for Drive and automated checks for process interruption, HTTP failures, and removable volumes.
+
+## 0.1.0 — 2026-12-24 (build 1)
+
+- Released the first Apple silicon preview for macOS 15 and later. The native SwiftUI app uses comparison and file-handling routines adapted from FreeFileSync 14.14.
+- Added saved folder pairs for two local folders or a Mac folder and Google Drive, with Google sign-in and Keychain storage.
+- Added manual **Compare** and **Sync**, content-based change detection, sync history, and conflict resolution including **Keep both**.
+- Added local recovery copies before changes, Drive Trash for removals, and verification before recording a successful sync. The initial limit was 512 MiB per file.

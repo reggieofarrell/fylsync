@@ -1,0 +1,28 @@
+# macOS and developer tools
+.DS_Store
+._*
+xcuserdata/
+*.xcuserstate
+DerivedData/
+__pycache__/
+*.py[cod]
+
+# Local builds, packages and temporary test runs
+/.build/
+*.app/
+*.dmg
+/FylSync-Source.zip
+/Tests/Drive-roundtrip-*/
+/Tests/DriveTestRunner
+/Tests/Streaming/.streaming-*/
+/Tests/Live/.probe-*/
+/Engine/.recovery-test-*/
+
+# Local settings and Google credentials
+.env
+.env.*
+client_secret*.json
+credentials.json
+token.json
+*.keychain-db
+*.p12

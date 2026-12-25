@@ -1,0 +1,515 @@
+// FylSync. GPL-3.0. Local files are accessed relative to pinned directories.
+// Directory aliases, symlinks, device crossings, resource forks and special files fail closed.
+import Foundation
+import Darwin
+import CryptoKit
+
+private let dirFlags = O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW | O_RDONLY
+func posixFailure(_ action: String, _ path: String, _ code: Int32 = errno) -> FylSyncError {
+    FylSyncError("\(action) “\(path)” — \(String(cString: strerror(code))).")
+}
+final class Descriptor {
+    let raw: Int32
+    init(_ fd: Int32, _ path: String) throws {
+        guard fd >= 0 else { throw posixFailure("Cannot open", path) }
+        raw = fd
+    }
+    deinit { Darwin.close(raw) }
+    func info() throws -> stat {
+        var s = stat()
+        guard fstat(raw, &s) == 0 else { throw posixFailure("Cannot inspect","file") }
+        return s
+    }
+    fileprivate func appendBytes(_ bytes: UnsafeRawBufferPointer) throws {
+        var offset = 0
+        while offset < bytes.count {
+            let n = Darwin.write(raw, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
+            if n < 0 && errno == EINTR { continue }
+            guard n > 0 else { throw posixFailure("Cannot write", "staged file") }
+            offset += n
+        }
+    }
+    func writeAll(_ data: Data) throws {
+        try data.withUnsafeBytes { try appendBytes($0) }
+        guard fsync(raw) == 0 else { throw posixFailure("Cannot flush", "staged file") }
+    }
+}
+private func fileID(_ s: stat) -> String {
+    "\(s.st_dev):\(s.st_ino):\(s.st_birthtimespec.tv_sec):\(s.st_birthtimespec.tv_nsec)"
+}
+private func fileToken(_ s: stat) -> String {
+    "\(fileID(s)):\(s.st_size):\(s.st_mtimespec.tv_sec):\(s.st_mtimespec.tv_nsec):\(s.st_ctimespec.tv_sec):\(s.st_ctimespec.tv_nsec)"
+}
+func readNames(_ folder: Descriptor, _ path: String) throws -> [String] {
+    let dfd = openat(folder.raw, ".", dirFlags)
+    guard dfd >= 0 else { throw posixFailure("Cannot list", path) }
+    guard let stream = fdopendir(dfd) else { Darwin.close(dfd); throw posixFailure("Cannot list", path) }
+    defer { closedir(stream) }
+    var names = [String]()
+    while true {
+        errno = 0
+        guard let entry = readdir(stream) else {
+            if errno != 0 { throw posixFailure("Cannot finish listing", path) }
+            return names
+        }
+        let len = Int(entry.pointee.d_namlen)
+        let name = withUnsafeBytes(of: &entry.pointee.d_name) { String(bytes: $0.prefix(len), encoding: .utf8) }
+        guard let name else { throw FylSyncError("Found a non-UTF8 name under \(path).") }
+        if name != "." && name != ".." { names.append(name) }
+    }
+}
+func safeRoot(_ path: String) throws -> String {
+    guard path.hasPrefix("/"), !path.contains("\0") else { throw FylSyncError("Select an absolute folder path.") }
+    let u = URL(fileURLWithPath: path, isDirectory: true)
+    guard let absolute = realpath(path,nil) else { throw posixFailure("Cannot resolve",path) }
+    defer { free(absolute) }
+    guard let resolved = String(validatingUTF8:absolute) else { throw FylSyncError("Folder path is not UTF-8.") }
+    // /tmp and /var use the system's /private aliases. Never follow a user-chosen symlink.
+    let expected = ["/tmp/", "/var/"].contains(where: { path.hasPrefix($0) }) ? "/private" + u.path : u.path
+    let key = foldName(resolved)
+    let reserved = ["/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/opt",
+                    "/private/etc", "/private/var/db", NSHomeDirectory() + "/Library/Keychains",
+                    NSHomeDirectory() + "/.ssh", NSHomeDirectory() + "/.gnupg"].map(foldName)
+    guard resolved == expected, resolved != "/", key != foldName(NSHomeDirectory()),
+          !["/users", "/private", "/volumes", "/private/var", "/private/tmp"].contains(key),
+          !(key.utf8.starts(with: "/volumes/".utf8) && key.utf8.split(separator:47).count < 3),
+          !reserved.contains(where: { key == $0 || key.utf8.starts(with: ($0 + "/").utf8) })
+    else { throw FylSyncError("Choose a dedicated project folder without symlinked folders in its path. Check \(path).") }
+    return resolved
+}
+
+final class Disk: Endpoint {
+    var onChunk: ((Int64) -> Void)?
+    var excludes: ((String, Bool) -> Bool)?
+    let path: String
+    private let root: Descriptor
+    private let device: dev_t
+    private let rootID: String
+    private let cancelled: Cancelled
+    let identity: String
+    init(_ path: String, cancelled: @escaping Cancelled) throws {
+        self.path = try safeRoot(path)
+        self.cancelled = cancelled
+        root = try Descriptor(open(self.path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY), self.path)
+        let info = try root.info()
+        device = info.st_dev
+        rootID = fileID(info)
+        // Filesystem device numbers can be assigned anew on reboot. Pin the volume UUID where available.
+        let vol = try URL(fileURLWithPath: self.path).resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+        identity = "disk:\(vol ?? String(device)):\(info.st_ino):\(info.st_birthtimespec.tv_sec):\(info.st_birthtimespec.tv_nsec)"
+    }
+    private func checkRoot() throws {
+        let current = try Descriptor(open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY), path)
+        guard try fileID(current.info()) == rootID else { throw FylSyncError("Folder changed or disconnected. Compare again.") }
+    }
+    private func checkItem(_ info: stat, _ name: String, on volume: dev_t? = nil) throws {
+        guard info.st_dev == (volume ?? device), info.st_flags & UInt32(SF_DATALESS) == 0 else {
+            throw FylSyncError("Nested volumes or cloud placeholders are unsafe here. Make \(name) fully local.")
+        }
+        if (info.st_mode & S_IFMT) == S_IFDIR { return }
+        guard (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1 else {
+            throw FylSyncError("Found a link or special file at \(name). Choose a folder of ordinary files.")
+        }
+        guard info.st_size >= 0 else { throw FylSyncError("Missing size for \(name).") }
+    }
+    private func openFile(_ directory: Descriptor, _ name: String) throws -> Descriptor {
+        var s = stat()
+        guard fstatat(directory.raw, name, &s, AT_SYMLINK_NOFOLLOW) == 0 else { throw posixFailure("Cannot inspect", name) }
+        try checkItem(s, name)
+        guard s.st_mode & S_IFMT == S_IFREG else { throw FylSyncError("A folder replaced \(name). Compare again.") }
+        let f = try Descriptor(openat(directory.raw, name, O_NOFOLLOW | O_CLOEXEC | O_RDONLY | O_NONBLOCK), name)
+        let inside = try f.info()
+        try checkItem(inside, name)
+        guard fileToken(inside) == fileToken(s) else { throw FylSyncError("Changed while opening \(name). Compare again.") }
+        let forkSize = fgetxattr(f.raw,"com.apple.ResourceFork",nil,0,0,0)
+        guard forkSize == 0 || (forkSize == -1 && (errno == ENOATTR || errno == ENOTSUP)) else {
+            throw FylSyncError("Cannot safely copy the resource fork of \(name).")
+        }
+        return f
+    }
+    private func stamp(_ f: Descriptor, _ path: String, allowCancel: Bool = true,
+                       on volume: dev_t? = nil, copyingTo output: Descriptor? = nil) throws -> Stamp {
+        let s = try f.info()
+        try checkItem(s, path, on: volume)
+        var hash = SHA256(), offset: off_t = 0
+        var buffer = [UInt8](repeating: 0, count: min(1024 * 1024, max(1, Int(s.st_size))))
+        while offset < s.st_size {
+            if allowCancel && cancelled() { throw CancellationError() }
+            let count = min(buffer.count, Int(s.st_size - offset))
+            let n = pread(f.raw, &buffer, count, offset)
+            if n < 0 && errno == EINTR { continue }
+            guard n > 0 else { throw posixFailure("Cannot finish reading", path) }
+            try buffer.withUnsafeBytes {
+                let bytes = UnsafeRawBufferPointer(rebasing: $0[..<n])
+                hash.update(bufferPointer: bytes)
+                try output?.appendBytes(bytes)
+            }
+            offset += Int64(n)
+        }
+        guard try fileToken(f.info()) == fileToken(s) else { throw FylSyncError("Changed while scanning \(path). Compare again.") }
+        return Stamp(digest: hexDigest(hash.finalize()), size: s.st_size, token: fileToken(s))
+    }
+    func scan() throws -> [String:Stamp] {
+        try checkRoot()
+        var result = [String:Stamp]()
+        func descend(_ directory: Descriptor, _ prefix: String, _ depth: Int) throws {
+            guard depth < 128 else { throw FylSyncError("Folder nesting is too deep at \(prefix).") }
+            let before = try directory.info()
+            try checkItem(before, prefix)
+            var seen = Set<String>()
+            for component in try readNames(directory, prefix) {
+                if cancelled() { throw CancellationError() }
+                if component.lowercased().hasPrefix(".fylsync-tmp-") {
+                    throw FylSyncError("Unfinished transfer found at \(prefix + component). Recover the staged file and inspect the last run before syncing.")
+                }
+                if ignoreName(component) { continue }
+                let name = prefix + component
+                var s = stat()
+                guard fstatat(directory.raw, component, &s, AT_SYMLINK_NOFOLLOW) == 0 else { throw posixFailure("Cannot inspect", name) }
+                if excludes?(name, s.st_mode & S_IFMT == S_IFDIR) == true { continue }
+                try validatePath(name)
+                guard seen.insert(foldName(component)).inserted else { throw FylSyncError("Ambiguous names at \(name).") }
+                try checkItem(s, name)
+                if s.st_mode & S_IFMT == S_IFDIR {
+                    let next = try Descriptor(openat(directory.raw, component, dirFlags), name)
+                    guard try fileID(next.info()) == fileID(s) else { throw FylSyncError("Folder changed during comparison.") }
+                    try descend(next, name + "/", depth + 1)
+                } else {
+                    result[name] = try stamp(openFile(directory, component), name)
+                }
+            }
+            guard try fileToken(directory.info()) == fileToken(before) else { throw FylSyncError("Folder changed during comparison. Compare again.") }
+        }
+        try descend(root, "", 0)
+        try checkRoot()
+        return result
+    }
+    private func parent(_ path: String, create: Bool = false) throws -> (Descriptor, String) {
+        try checkRoot()
+        try validatePath(path)
+        var parts = path.components(separatedBy: "/")
+        let last = parts.removeLast()
+        var directory = root
+        for p in parts {
+            if create {
+                if mkdirat(directory.raw, p, 0o700) == 0 {
+                    guard fsync(directory.raw) == 0 else { throw posixFailure("Cannot flush parent of", p) }
+                } else if errno != EEXIST { throw posixFailure("Cannot create", p) }
+            }
+            let child = try Descriptor(openat(directory.raw, p, dirFlags), p)
+            try checkItem(child.info(), path)
+            directory = child
+        }
+        return (directory, last)
+    }
+    // Recheck the opposite side during a long transfer. A file can
+    // reappear after the last complete scan, invalidating a deletion.
+    func requireAbsent(_ path: String) throws {
+        try checkRoot()
+        try validatePath(path)
+        var directory = root
+        let components = path.components(separatedBy: "/")
+        for (index, component) in components.enumerated() {
+            var item = stat()
+            if fstatat(directory.raw, component, &item, AT_SYMLINK_NOFOLLOW) != 0 {
+                guard errno == ENOENT else { throw posixFailure("Cannot check for a new file",path) }
+                return
+            }
+            guard index != components.count - 1, item.st_mode & S_IFMT == S_IFDIR else {
+                throw FylSyncError("The missing file reappeared or the parent changed at \(path). Stopped before deletion.")
+            }
+            let child = try Descriptor(openat(directory.raw,component,dirFlags),component)
+            try checkItem(child.info(),path)
+            directory = child
+        }
+        throw FylSyncError("Could not confirm that \(path) is missing.")
+    }
+    func requireCurrent(_ path: String, expected: Stamp) throws {
+        let (dir, name) = try parent(path)
+        let file = try openFile(dir,name)
+        guard try fileToken(file.info()) == expected.token else {
+            throw FylSyncError("Source changed after staging \(path). Stopped before writing.")
+        }
+    }
+    private func checkpoint() throws {
+        if cancelled() { throw CancellationError() }
+    }
+    private func compareBytes(_ first: Descriptor, _ second: Descriptor, _ path: String) throws {
+        var callback = cancelled
+        let result = withUnsafeMutablePointer(to: &callback) { pointer in
+            fylsync_compare_fds_cancelable(first.raw, second.raw, pointer) { raw in
+                guard let raw else { return 1 }
+                return raw.assumingMemoryBound(to: Cancelled.self).pointee() ? 1 : 0
+            }
+        }
+        if result == -2 { throw CancellationError() }
+        guard result == 1 else { throw FylSyncError("Byte verification failed for \(path).") }
+    }
+    // Match the name to its pinned descriptor, including change and modification
+    // times. Only clean up an uncommitted temporary file we still own.
+    private func current(_ dir: Descriptor, _ name: String, _ token: String) -> Bool {
+        var entry = stat()
+        return fstatat(dir.raw, name, &entry, AT_SYMLINK_NOFOLLOW) == 0 &&
+            entry.st_mode & S_IFMT == S_IFREG && entry.st_nlink == 1 && fileToken(entry) == token
+    }
+    private func discardTemporary(_ dir: Descriptor, _ name: String, _ temporary: Descriptor?) {
+        guard let temporary, let info = try? temporary.info(), current(dir, name, fileToken(info)) else { return }
+        _ = unlinkat(dir.raw, name, 0)
+    }
+    // Recovery lives beside the run journal and may be on a different volume.
+    // Publish only a completed, checked file. A stopped copy stays outside
+    // the final recovery path, including on media without clone support.
+    func capture(_ path: String, expected: Stamp, stage: URL, cache: URL) throws {
+        try checkpoint()
+        let (dir, name) = try parent(path)
+        let original = try openFile(dir, name)
+        guard try fileToken(original.info()) == expected.token else {
+            throw FylSyncError("Changed before saving the original of \(path).")
+        }
+        let storage = try Descriptor(open(stage.deletingLastPathComponent().path,
+            O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY), "Recovery")
+        let recoveryDevice = try storage.info().st_dev
+        let temp = ".fylsync-tmp-" + UUID().uuidString
+        var temporary: Descriptor?
+        defer { discardTemporary(storage, temp, temporary) }
+        let destination: Descriptor
+        if recoveryDevice == device && fclonefileat(original.raw, storage.raw, temp, 0) == 0 {
+            destination = try Descriptor(openat(storage.raw, temp, O_NOFOLLOW | O_CLOEXEC | O_RDONLY | O_NONBLOCK), temp)
+            temporary = destination
+        } else {
+            destination = try Descriptor(openat(storage.raw, temp,
+                 O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW | O_RDWR, 0o600), temp)
+            temporary = destination
+            guard try stamp(original, path, copyingTo: destination) == expected else {
+                throw FylSyncError("Original changed during recovery copy of \(path).")
+            }
+            try checkpoint()
+            guard fcopyfile(original.raw, destination.raw, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0 else {
+                throw posixFailure("Cannot save original attributes for", path)
+            }
+        }
+        try checkpoint()
+        guard fsync(destination.raw) == 0 else { throw posixFailure("Cannot flush recovery copy of", path) }
+        let saved = try stamp(destination, path, on: recoveryDevice)
+        guard saved.size == expected.size, saved.digest == expected.digest else {
+            throw FylSyncError("Original could not be verified in recovery for \(path).")
+        }
+        try compareBytes(original, destination, path)
+        try requireCurrent(path, expected: expected)
+        try checkpoint()
+        guard current(storage, temp, saved.token) else { throw FylSyncError("Recovery copy changed for \(path).") }
+        guard renameatx_np(storage.raw, temp, storage.raw, stage.lastPathComponent, UInt32(RENAME_EXCL)) == 0 else {
+            throw posixFailure("Cannot publish recovery copy of", path)
+        }
+        temporary = nil
+        guard fsync(storage.raw) == 0 else { throw posixFailure("Cannot flush recovery folder for", path) }
+    }
+    func compareToStage(_ path: String, expected: Stamp, stage: URL) throws {
+        let (dir, name) = try parent(path)
+        let original = try openFile(dir, name)
+        let copy = try Descriptor(open(stage.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK), stage.path)
+        guard try fileToken(original.info()) == expected.token else { throw FylSyncError("File changed at \(path).") }
+        try compareBytes(original, copy, path)
+        try requireCurrent(path, expected: expected)
+    }
+    @discardableResult
+    func install(_ source: StagedFile, to path: String, expected: Stamp?, cache: URL,
+                 recheck: () throws -> Void) throws -> Stamp {
+        guard let result = try mutate(path, expected, source, recheck: recheck) else {
+            throw FylSyncError("No verified file was installed at \(path).")
+        }
+        return result
+    }
+    func remove(_ path: String, expected: Stamp) throws {
+        try remove(path, expected: expected, recheck: {})
+    }
+    func remove(_ path: String, expected: Stamp, recheck: () throws -> Void) throws {
+        _ = try mutate(path, expected, nil, recheck: recheck)
+    }
+
+    // One same-volume metadata operation. The caller has already secured the
+    // original and must separately revalidate the opposite endpoint. Never turn
+    // a failed rename into a copy or a removal.
+    @discardableResult
+    func move(_ path: String, to newPath: String, expected: Stamp,
+              recheck: () throws -> Void) throws -> Stamp {
+        try checkpoint()
+        try validatePath(path)
+        try validatePath(newPath)
+        guard foldName(path) != foldName(newPath) else {
+            throw FylSyncError("The move has an ambiguous destination. Choose a distinct file name.")
+        }
+        let (oldDir, oldName) = try parent(path)
+        let original = try openFile(oldDir, oldName)
+        guard try stamp(original, path) == expected else { throw FylSyncError("Move source changed at \(path).") }
+        try requireAbsent(newPath)
+        let (newDir, newName) = try parent(newPath, create: true)
+        try checkpoint()
+        try recheck()
+        try checkpoint()
+        let (oldPin, _) = try parent(path)
+        let (newPin, _) = try parent(newPath)
+        guard try fileID(oldPin.info()) == fileID(oldDir.info()),
+              try fileID(newPin.info()) == fileID(newDir.info()),
+              current(oldDir, oldName, expected.token) else {
+            throw FylSyncError("A file or parent changed before moving \(path).")
+        }
+        guard renameatx_np(oldDir.raw, oldName, newDir.raw, newName, UInt32(RENAME_EXCL)) == 0 else {
+            throw posixFailure("Cannot move \(path) to", newPath)
+        }
+        // Finish checking the committed move even if cancellation arrives.
+        // If an external writer intervenes, leave their bytes in place.
+        do {
+            guard fsync(newDir.raw) == 0, fsync(oldDir.raw) == 0 else { throw posixFailure("Cannot flush move to", newPath) }
+            let moved = try openFile(newDir, newName)
+            guard try fileID(moved.info()) == fileID(original.info()) else { throw FylSyncError("File identity changed.") }
+            let result = try stamp(moved, newPath, allowCancel: false)
+            guard result.digest == expected.digest, result.size == expected.size else { throw FylSyncError("Moved content changed.") }
+            try requireAbsent(path)
+            try requireCurrent(newPath, expected: result)
+            return result
+        } catch {
+            throw FylSyncError("Move to \(newPath) may have completed. Review both paths and recovery copies. \(error.localizedDescription)")
+        }
+    }
+
+    // Stream into an exclusive temporary inode. Chunk-level checks prevent a
+    // long transfer from blocking cancellation or exhausting application memory.
+    private func stream(_ source: StagedFile, to destination: Descriptor, path: String) throws -> Stamp {
+        try source.check()
+        let input = source.stamp
+        guard input.size >= 0 else { throw FylSyncError("Invalid staged size for \(path).") }
+        var offset: Int64 = 0
+        while offset < input.size {
+            try checkpoint()
+            let count = Int(min(input.size - offset, 1024 * 1024))
+            try autoreleasepool {
+                let data = try source.chunk(at: offset, count: count)
+                guard data.count == count else { throw FylSyncError("Short staged read for \(path).") }
+                try data.withUnsafeBytes { try destination.appendBytes($0) }
+            }
+            offset += Int64(count)
+            onChunk?(Int64(count))
+        }
+        try source.check()
+        try checkpoint()
+        guard fsync(destination.raw) == 0 else { throw posixFailure("Cannot flush temporary file for", path) }
+        let verified = try stamp(destination, path)
+        guard verified.size == input.size, verified.digest == input.digest else {
+            throw FylSyncError("Disk staging verification failed for \(path).")
+        }
+        return verified
+    }
+
+    // Recheck both sides after expensive I/O. Once rename succeeds, finish
+    // verification before observing cancellation so no displaced file is lost.
+    private func mutate(_ path: String, _ old: Stamp?, _ source: StagedFile?,
+                        recheck: () throws -> Void) throws -> Stamp? {
+        try checkpoint()
+        let (dir, name) = try parent(path, create: old == nil)
+        let temp = ".fylsync-tmp-" + UUID().uuidString
+        var temporary: Descriptor?
+        defer { discardTemporary(dir, temp, temporary) }
+        var incoming: (descriptor: Descriptor, stamp: Stamp)?
+        if let source {
+            let f = try Descriptor(openat(dir.raw, temp, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600), temp)
+            temporary = f
+            incoming = (f, try stream(source, to: f, path: path))
+        }
+        var previous: Descriptor?
+        if let old {
+            let f = try openFile(dir, name)
+            guard try stamp(f, path) == old else { throw FylSyncError("Target changed: \(path). Compare again.") }
+            previous = f
+        }
+        try checkpoint()
+        try recheck()
+        try checkpoint()
+        try source?.check()
+        let (pin, _) = try parent(path)
+        guard try fileID(pin.info()) == fileID(dir.info()) else { throw FylSyncError("Destination moved during sync.") }
+        if let old, !current(dir, name, old.token) { throw FylSyncError("Target changed at \(path).") }
+        if let incoming, !current(dir, temp, incoming.stamp.token) { throw FylSyncError("Temporary file changed at \(path).") }
+        if incoming == nil {
+            guard previous != nil, renameatx_np(dir.raw, name, dir.raw, temp, UInt32(RENAME_EXCL)) == 0 else {
+                throw posixFailure("Cannot set aside", path)
+            }
+        } else {
+            guard renameatx_np(dir.raw, temp, dir.raw, name, UInt32(previous == nil ? RENAME_EXCL : RENAME_SWAP)) == 0 else {
+                throw posixFailure("Cannot install", path)
+            }
+        }
+        temporary = nil
+        var displacedToken: String?
+        if let previous, let old {
+            do {
+                let displaced = try openFile(dir, temp)
+                let verified = try stamp(displaced, path, allowCancel: false)
+                guard try fileID(displaced.info()) == fileID(previous.info()),
+                      verified.size == old.size, verified.digest == old.digest else {
+                    throw FylSyncError("Unexpected displaced file.")
+                }
+                displacedToken = verified.token
+            } catch {
+                throw FylSyncError("Concurrent change at \(path). Stopped with displaced item preserved as \(temp) beside it. Review both files and recovery copies.")
+            }
+        }
+        var result: Stamp?
+        if let incoming {
+            let installed = try openFile(dir, name)
+            let actual = try stamp(installed, path, allowCancel: false)
+            guard try fileID(installed.info()) == fileID(incoming.descriptor.info()),
+                  actual.size == incoming.stamp.size, actual.digest == incoming.stamp.digest,
+                  current(dir, name, actual.token) else {
+                throw FylSyncError("Installed file verification failed at \(path). Check recovery copies and \(temp).")
+            }
+            result = actual
+        }
+        if let displacedToken {
+            guard current(dir, temp, displacedToken) else {
+                throw FylSyncError("Displaced file changed. Review \(temp) beside \(path) and the recovery copies.")
+            }
+            guard unlinkat(dir.raw, temp, 0) == 0 else { throw posixFailure("Cannot finish staging", temp) }
+        }
+        guard fsync(dir.raw) == 0 else { throw posixFailure("Cannot flush directory for", path) }
+        return result
+    }
+}
+
+extension Disk {
+    // Look up only the requested directory. Preserve the case-collision rules
+    // even on case-sensitive volumes, without hashing an entire working tree.
+    func restoreDestination(for path: String) throws -> String {
+        try validatePath(path)
+        try checkRoot()
+        var directory = root
+        let parts = path.components(separatedBy: "/")
+        for name in parts.dropLast() {
+            try checkpoint()
+            let matches = try readNames(directory, path).filter { foldName($0) == foldName(name) }
+            if matches.isEmpty { return path }
+            guard matches == [name] else { throw FylSyncError("A folder has a conflicting spelling at \(name).") }
+            let child = try Descriptor(openat(directory.raw, name, dirFlags), name)
+            try checkItem(child.info(), path)
+            directory = child
+        }
+        let occupied = Set(try readNames(directory, path).map(foldName))
+        let leaf = parts.last!
+        if !occupied.contains(foldName(leaf)) { return path }
+        let stem = (leaf as NSString).deletingPathExtension
+        let suffix = String(leaf.dropFirst(stem.count))
+        let prefix = String(path.dropLast(leaf.count))
+        for index in 1...(occupied.count + 1) {
+            try checkpoint()
+            let tag = index == 1 ? " (Restored)" : " (Restored \(index))"
+            var base = stem
+            while !base.isEmpty && (base + tag + suffix).utf8.count > 255 { base.removeLast() }
+            let name = base + tag + suffix
+            if !occupied.contains(foldName(name)) {
+                try validatePath(prefix + name)
+                return prefix + name
+            }
+        }
+        throw FylSyncError("Could not find an unused filename for the restored copy.")
+    }
+}
