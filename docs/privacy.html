@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy · FylSync</title>
+<meta name="description" content="How FylSync uses Google Drive, stores data on your Mac, and lets you remove access.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a href="index.html" class="brand"><img width="34" height="34" src="icon.svg" alt="">FylSync</a>
+<nav aria-label="Main"><a href="index.html">Overview</a><a href="privacy.html" aria-current="page">Privacy policy</a><a href="terms.html">Terms of use</a></nav>
+</header>
+<main>
+
+<p class="kicker">FylSync for Mac · Version 0.7.0</p>
+<h1>Privacy policy</h1>
+<p class="lead">FylSync compares and syncs files on your Mac. If you connect Google Drive, the app communicates directly with Google. The developer does not receive a copy of your files or sign-in credentials.</p>
+<h2>What the app reads and why</h2>
+<p>You can compare two local folders without a Google account. Connecting Drive requests permission to see, edit, create and delete all your Drive files. This lets you select existing folders and sync files created by other people or apps.</p>
+<p>FylSync reads your Drive account identifier to recognize the connected account. It uses your available name, email address and profile thumbnail to show who is signed in. Browsing or searching can read folder names, owners and other metadata across your accessible Drive. Selecting a saved pair checks its current folder name.</p>
+<p>To compare and verify files, FylSync reads paths, file IDs, sizes, versions, checksums, permissions and Trash status. It may download file contents during comparison if Google does not provide a checksum. The app also checks which local applications have relevant files open so it can warn you about potential conflicts.</p>
+<h2>What the app changes and shares</h2>
+<p>When you approve a sync, FylSync can upload, download, replace, rename, move or trash files in the selected folders. Creating a Drive folder or confirming a connection test also makes changes. Tests use generated files in a folder you choose. People who have access to a shared destination may see files you put there. Manage sharing in Google Drive.</p>
+<p>FylSync has no developer-operated file server or analytics service. It does not sell Google user data, use it for advertising or train AI models with it. FylSync’s use and transfer of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+<h2>What stays on your Mac</h2>
+<p>FylSync uses HTTPS for Google API requests. The app holds access tokens in memory and saves the refresh token, client details and account profile in a device-only Keychain item. A separate desktop client configuration may also be present on your Mac or in the app.</p>
+<p>Folder pairs, file metadata, sync history, transfer state and recovery copies are stored under <code>~/Library/Application Support/FylSync/</code>. Transfers can leave partial files and sensitive upload session links there. Keep this folder private. Recovery copies are kept indefinitely by default. You can set a retention limit for each pair.</p>
+<h2>Disconnect or remove data</h2>
+<p>In FylSync, choose <strong>Google Drive → Disconnect</strong> to delete the saved Keychain sign-in on this Mac. To revoke the Google grant, remove FylSync in <a href="https://myaccount.google.com/connections">Google Account connections</a>.</p>
+<p>Disconnecting leaves your files, folder settings, recovery copies and separate client configuration in place. To remove all local app data, first save any recovery copies you need, disconnect, quit FylSync and remove its Application Support folder. Manage working files, backups and Drive copies separately. Removing app data also removes the sync history used to recognize deletions.</p>
+<h2>This site and privacy questions</h2>
+<p>These pages contain no analytics scripts or tracking pixels. If hosted on GitHub Pages, visits are subject to the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub privacy statement</a>. For questions, use the support address shown on the Google consent screen. Please keep credentials, transfer links and private files out of support requests.</p>
+</main>
+<footer><span>FylSync for macOS</span><nav aria-label="Footer"><a href="index.html">Overview</a><a href="privacy.html" aria-current="page">Privacy policy</a><a href="terms.html">Terms of use</a></nav></footer>
+</body>
+</html>
