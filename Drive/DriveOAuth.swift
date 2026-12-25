@@ -11,24 +11,11 @@ private let driveScope = "https://www.googleapis.com/auth/drive"
 struct GoogleClient: Codable {
     let client_id: String
     let client_secret: String
-
-    static func imported(_ url: URL) throws -> GoogleClient {
-        struct File: Decodable { let installed: GoogleClient }
-        guard url.isFileURL,
-              let info = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
-              info.isRegularFile == true, let size = info.fileSize, size < 65536,
-              let data = try? Data(contentsOf: url), data.count < 65536,
-              let client = try? JSONDecoder().decode(File.self, from: data).installed,
-              client.client_id.hasSuffix(".apps.googleusercontent.com"),
-              !client.client_secret.isEmpty else {
-            throw FylSyncError("Choose the downloaded Google OAuth Desktop app JSON file.")
-        }
-        return client
-    }
 }
 
 enum DriveSignIn {
     case desktop(URL)
+    case reviewed(GoogleClient)
     case reconnect
 }
 
@@ -54,7 +41,7 @@ struct DriveAccount: Codable {
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
         let result = try transport.send(request, limit: 65536, cancelled: cancelled)
         if result.status == 403 {
-            throw FylSyncError("Google refused Drive access. Check that the Drive API is enabled and your account has access.")
+            throw FylSyncError("Google refused Drive access. Check that the Drive API is enabled for this project and your account has access. If you just enabled it, wait a moment and try again.")
         }
         let body = try result.checked()
         guard let about = try? JSONDecoder().decode(About.self, from: body), validDriveID(about.permissionId) else {
@@ -166,7 +153,10 @@ extension GoogleDrive {
         let expectedID: String?
         switch source {
         case .desktop(let file):
-            client = try GoogleClient.imported(file)
+            client = try DesktopClientFile.read(file).client
+            expectedID = nil
+        case .reviewed(let selected):
+            client = selected
             expectedID = nil
         case .reconnect:
             let saved = try load()
@@ -271,6 +261,8 @@ struct GoogleTokens: Decodable {
         struct Failure: Decodable { let error: String }
         if result.status == 400 || result.status == 401 {
             switch (try? JSONDecoder().decode(Failure.self, from: result.body))?.error {
+            case "client_user_mismatch":
+                throw FylSyncError("Sign in with the Google account that created this Personal mode client, or set up a client with your own account.")
             case "invalid_grant" where refreshing: throw DriveReconnectRequired()
             case "invalid_grant": throw FylSyncError("The sign-in code expired or was already used. Start sign-in again.")
             case "invalid_client", "unauthorized_client", "deleted_client":

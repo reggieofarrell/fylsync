@@ -2,6 +2,13 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.8.0 — 2026-12-24 (build 13)
+
+- Added a four-step Google Personal mode wizard. Each collaborator can connect with a Desktop app client they create in their own Google account.
+- Check the downloaded JSON locally and open the Drive API page for the selected project when its ID is available. Sign in only after reviewing permissions.
+- Keep configured sign-in, existing Desktop app clients and Keychain reconnect available. Standard builds include no Google credentials.
+- Added tests for navigation, invalid imports, project selection, changed files, refused access and sign-in retries.
+
 ## 0.7.2 — 2026-12-24 (build 12)
 
 - Removed the seven-day testing notice from Google sign-in. It appeared even for projects in production.

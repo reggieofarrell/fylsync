@@ -15,7 +15,7 @@
 </header>
 <main>
 
-<p class="kicker">FylSync for Mac · Version 0.7.2</p>
+<p class="kicker">FylSync for Mac · Version 0.8.0</p>
 <h1>Privacy policy</h1>
 <p class="lead">FylSync compares and syncs files on your Mac. If you connect Google Drive, the app communicates directly with Google. The developer does not receive a copy of your files or sign-in credentials.</p>
 <h2>What the app reads and why</h2>
@@ -26,6 +26,7 @@
 <p>When you approve a sync, FylSync can upload, download, replace, rename, move or trash files in the selected folders. Creating a Drive folder or confirming a connection test also makes changes. Tests use generated files in a folder you choose. People who have access to a shared destination may see files you put there. Manage sharing in Google Drive.</p>
 <p>FylSync has no developer-operated file server or analytics service. It does not sell Google user data, use it for advertising or train AI models with it. FylSync’s use and transfer of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
 <h2>What stays on your Mac</h2>
+<p>The setup wizard opens Google Cloud in your browser. FylSync reads the Desktop app JSON you choose locally and uses its project ID, when available, to open the corresponding Drive API page at Google. The downloaded JSON remains where you saved it. Keep it private and outside synced folders.</p>
 <p>FylSync uses HTTPS for Google API requests. The app holds access tokens in memory and saves the refresh token, client details and account profile in a device-only Keychain item. A separate desktop client configuration may also be present on your Mac or in the app.</p>
 <p>Folder pairs, file metadata, sync history, transfer state and recovery copies are stored under <code>~/Library/Application Support/FylSync/</code>. Transfers can leave partial files and sensitive upload session links there. Keep this folder private. If you choose a custom vault location, recovery copies and partial downloads for that pair go into a FylSync Vault folder there. Upload session links stay on your Mac. Keep any external disk private too.</p>
 <p>New folder pairs save previous contents when FylSync replaces or deletes files. Older pairs keep full history. You can switch history off for future syncs, set limits by age, size or number of verified runs, or clear verified copies to Trash. Copies stay indefinitely without limits or manual removal. Every mode can leave files after an interruption. Changing the vault location leaves previous copies in place.</p>

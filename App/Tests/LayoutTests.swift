@@ -62,6 +62,20 @@ struct LayoutTests {
         let account = DriveAccount(permissionID: "test", name: "Studio Test", email: "studio@example.org", photo: nil)
         model.sampleAccount(nil)
         let setup = try capture(DriveSettings(model:model, configured:nil), "setup")
+        let sampleDesktop = GoogleClient(client_id: "sample.apps.googleusercontent.com", client_secret: "sample")
+        let file = DesktopClientFile(client: sampleDesktop, projectID: "personal-mode-app-123456")
+        let missing = DesktopClientFile(client: sampleDesktop, projectID: nil)
+        func wizard(_ step: PersonalSetup, _ name: String) throws {
+            _ = try capture(PersonalSetupView(model: model, step: .constant(step), leave: {})
+                .padding(23).frame(width: 540), name)
+        }
+        try wizard(.choose, "personal-import")
+        try wizard(.enable(file), "personal-drive")
+        try wizard(.enable(missing), "personal-picker")
+        try wizard(.review(file), "personal-signin")
+        model.driveError = "Google refused Drive access. Check that the Drive API is enabled for this project and your account has access. If you just enabled it, wait a moment and try again."
+        try wizard(.review(file), "personal-retry")
+        model.driveError = nil
         let signIn = try capture(DriveSettings(model:model, configured:directory), "sign-in")
         precondition(setup != signIn)
         model.sampleAccount(account, expired:true)
@@ -86,7 +100,7 @@ struct LayoutTests {
         _ = try capture(DrivePicker(browser:browser,picked:{ _ in }), "picker-dark")
         model.sampleFileUse(FileUseReport(unavailable:true))
         _ = try capture(Confirmation(model:model, plan:model.plan!), "check-unavailable")
-        print("FylSync layout: 24 sample screens rendered, selection changed")
+        print("FylSync layout: 29 sample screens rendered, selection changed")
     }
 }
 #endif

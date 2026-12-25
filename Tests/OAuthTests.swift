@@ -59,11 +59,41 @@ func checkGoogleSignIn() throws {
         refused("Desktop") { try connect(.desktop(file)) }
     }
     try Data(("{\"installed\":" + client + "}").utf8).write(to:file)
+    let generic = try DesktopClientFile.read(file)
+    precondition(generic.projectID == nil && generic.driveAPI.query == nil)
+    precondition(PersonalSetup.onboarding.absoluteString == "https://console.cloud.google.com/auth/overview/personal")
+    func download(_ project: String, _ id: String = "test.apps.googleusercontent.com", secret: String = "sample") throws {
+        let object = ["installed": ["client_id": id, "client_secret": secret, "project_id": project,
+                                    "auth_uri": "https://example.invalid", "token_uri": "https://example.invalid"]]
+        try JSONSerialization.data(withJSONObject: object).write(to: file)
+    }
+    let linked = folder.appendingPathComponent("link.json")
+    try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: file)
+    for bad in [linked, folder, URL(string:"https://example.invalid/client.json")!] {
+        refused("Desktop") { try DesktopClientFile.read(bad) }
+    }
+    try download("test-cloud", "provider-detail @.apps.googleusercontent.com")
+    refused("Desktop") { try DesktopClientFile.read(file) }
+    try download("test-cloud", secret: " \n")
+    refused("Desktop") { try DesktopClientFile.read(file) }
+    for id in ["test-cloud&authuser=5","https://example.invalid","evil\nproject",""] {
+        try download(id)
+        let untrusted = try DesktopClientFile.read(file)
+        precondition(untrusted.projectID == nil && untrusted.driveAPI == generic.driveAPI)
+    }
+    try download("personal-mode-app-123456")
+    let chosen = try DesktopClientFile.read(file)
+    precondition(chosen.driveAPI.absoluteString == "https://console.cloud.google.com/apis/library/drive.googleapis.com?project=personal-mode-app-123456")
+    let review = PersonalSetup.review(chosen)
+    precondition(review.index == 3 && review.previous.index == 2 && review.previous.previous.index == 1)
+    precondition(review.previous.previous.previous.index == 0 && writes == 0 && server.requests == 0)
     refresh = nil
     refused("offline") { try connect(.desktop(file)) }
     precondition(server.requests == 0)
     refresh = "first"
-    let first = try connect(.desktop(file))
+    // A different file at the same path cannot change a client already reviewed.
+    try download("other-project", "other.apps.googleusercontent.com", secret: "different")
+    let first = try connect(.reviewed(chosen.client))
     precondition(first.name == "Test" && first.email == "studio@example.org" && first.photo != nil)
     precondition(server.imageRequests == 1 && writes == 1)
     let data = try JSONEncoder().encode(saved!)
@@ -79,9 +109,12 @@ func checkGoogleSignIn() throws {
     server.id = "studio"
     server.status = 403
     refused("Drive API") { try connect(.reconnect) }
+    refused("Drive API") { try connect(.reviewed(chosen.client)) }
+    precondition(saved?.refresh == "first")
     server.status = 200
     server.finish = { cancelled = true }
     refused("Cancelled") { try connect(.reconnect) }
+    refused("Cancelled") { try connect(.reviewed(chosen.client)) }
     precondition(saved?.refresh == "first")
     server.finish = {}
     cancelled = false
@@ -99,6 +132,7 @@ func checkGoogleSignIn() throws {
     func decode(_ code: Int, _ body:String, refreshing:Bool = true) throws -> GoogleTokens {
         try GoogleTokens.decode(DriveResponse(status:code,body:Data(body.utf8)), refreshing:refreshing)
     }
+    refused("created this Personal mode client") { try decode(400,#"{"error":"client_user_mismatch"}"#,refreshing:false) }
     let expired = #"{"error":"invalid_grant","error_description":"provider-detail"}"#
     refused("expired or was revoked") { try decode(400,expired) }
     let message = DriveReconnectRequired().localizedDescription

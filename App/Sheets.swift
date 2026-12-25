@@ -186,6 +186,9 @@ struct PairEditor: View {
 struct DriveSettings: View {
     @ObservedObject var model: FylSyncModel
     private let configured: URL?
+    @State private var personal = false
+    @State private var setup: PersonalSetup = .create
+    private var settingUp: Bool { !model.connected && (personal || configured == nil) }
     init(model: FylSyncModel, configured: URL? = GoogleDrive.configuredClient) {
         self.model = model
         self.configured = configured
@@ -213,6 +216,12 @@ struct DriveSettings: View {
             Label("Google Drive", systemImage: "cloud").font(.title2.bold())
             if let work = model.work {
                 WorkProgress(model: model, status: work)
+            } else if settingUp {
+                PersonalSetupView(model: model, step: $setup) {
+                    setup = .create
+                    personal = false
+                    if configured == nil { model.sheet = nil }
+                }
             } else {
                 if model.connected {
                     accountHeader
@@ -233,9 +242,11 @@ struct DriveSettings: View {
                     if let configured {
                         Button("Sign in with Google") { model.drive(.desktop(configured)) }
                             .buttonStyle(.borderedProminent).controlSize(.large)
-                        DisclosureGroup("Use your own Google Cloud project") { setupGuide.padding(.top, 8) }
-                    } else {
-                        setupGuide
+                        Button("Set up a personal connection…") {
+                            model.driveError = nil
+                            setup = .create
+                            personal = true
+                        }.buttonStyle(.link)
                     }
                 }
                 if let error = model.driveError { Text(error).foregroundStyle(Color.danger) }
@@ -248,7 +259,10 @@ struct DriveSettings: View {
                     Button("Done") { model.sheet = nil }.keyboardShortcut(.defaultAction)
                 }
             }
-        }.fixedSize(horizontal: false, vertical: true).padding(23).frame(width: 516)
+        }.fixedSize(horizontal: false, vertical: true).padding(23).frame(width: settingUp ? 540 : 516)
+        .onChange(of: model.connected) {
+            if model.connected { setup = .create; personal = false }
+        }
         .task { await model.loadDriveAccount() }
         .onAppear { if !model.demo { model.driveError = nil; resetTest() } }
         .onDisappear { resetTest() }
@@ -271,23 +285,6 @@ struct DriveSettings: View {
                 Text(model.driveAccount?.email ?? "Sign-in saved on this Mac").foregroundStyle(.secondary)
             }.lineLimit(1).truncationMode(.middle).textSelection(.enabled)
         }
-    }
-
-    private var setupGuide: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Set up your own connection").font(.headline)
-            Text("1. [Create a project](https://console.cloud.google.com/projectcreate) and [enable the Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) in that project.")
-            Text("2. [Configure Google Auth](https://console.cloud.google.com/auth/overview). For personal testing, choose External and add yourself under [Audience](https://console.cloud.google.com/auth/audience).")
-            Text("3. In [Data Access](https://console.cloud.google.com/auth/scopes), add the full Drive scope (…/auth/drive). Under [Clients](https://console.cloud.google.com/auth/clients), create a Desktop app and download its JSON.")
-            Button("Choose Desktop JSON…") {
-                let panel = NSOpenPanel()
-                panel.allowedContentTypes = [.json]
-                panel.canChooseDirectories = false
-                panel.allowsMultipleSelection = false
-                panel.prompt = "Sign In"
-                if panel.runModal() == .OK, let file = panel.url { model.drive(.desktop(file)) }
-            }
-        }.font(.callout)
     }
 
     private func resetTest() {
@@ -318,6 +315,8 @@ struct DriveSettings: View {
                         model.driveTestResult = nil
                     }
                 if advanced {
+                    Text("With Personal mode, leave this off. Only the client’s creator can sign in.")
+                        .font(.callout).foregroundStyle(.secondary)
                     Toggle("Second account · sign in for this test only", isOn: $secondAccount)
                         .onChange(of: secondAccount) {
                             diagnosticFolder.stop()
