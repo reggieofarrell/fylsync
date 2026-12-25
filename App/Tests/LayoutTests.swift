@@ -65,6 +65,8 @@ struct LayoutTests {
         custom.settings.exclusions = ["Backup/", "*.asd", "**/*.tmp"]
         _ = try capture(PairSettingsView(model:model, job: custom), "settings")
         _ = try capture(PairSettingsView(model:model, job: custom, section:.exclusions), "exclusions")
+        let whole = Job(name: "Studio", local: "/Volumes/Studio Projects", remote: "/Volumes/Backup/Studio Projects", isDrive: false)
+        _ = try capture(WholeDriveWarning(job: whole, comparing: true, cancel: {}, confirm: {}), "whole-drive")
         _ = try capture(BuiltInExclusionsView(), "built-in-exclusions")
         var local = DemoLibrary.jobs[1]
         local.settings.inclusions = ["/Sessions/Take 1.wav", "/Bounces/"]

@@ -36,12 +36,9 @@ struct FilterDraft {
     }
 
     static func root(for job: Job, right: Bool) throws -> URL {
-        let path = try safeRoot(right && !job.isDrive ? job.remote : job.local)
-        var directory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue else {
-            throw FylSyncError("Reconnect the folder before choosing files.")
-        }
-        return URL(fileURLWithPath: path, isDirectory: true)
+        let selected = right && !job.isDrive ? job.remote : job.local
+        let disk = try job.openDisk(selected, cancelled: { false })
+        return URL(fileURLWithPath: disk.path, isDirectory: true)
     }
 
     private static func pattern(_ url: URL, in root: URL, match: Match) throws -> String {

@@ -44,7 +44,7 @@ extension SyncService {
     static func reviewRestore(_ item: VaultVersion, for job: Job, cancelled: @escaping Cancelled) throws -> RestorePlan {
         try exclusive(home) {
             _ = try Retention.verifiedSource(item, job: job, cancelled: cancelled)
-            let disk = try Disk(job.local, cancelled: cancelled)
+            let disk = try job.openDisk(job.local, cancelled: cancelled)
             try checkRestoreRoot(job, disk: disk)
             return RestorePlan(job: job, item: item, destination: try disk.restoreDestination(for: item.path))
         }
@@ -56,7 +56,7 @@ extension SyncService {
     static func restore(_ plan: RestorePlan, progress: @escaping Report, cancelled: @escaping Cancelled) throws -> URL {
         try exclusive(home) {
             let job = plan.job, item = plan.item
-            let disk = try Disk(job.local, cancelled: cancelled)
+            let disk = try job.openDisk(job.local, cancelled: cancelled)
             func checkTarget() throws {
                 if cancelled() { throw CancellationError() }
                 try checkRestoreRoot(job, disk: disk)

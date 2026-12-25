@@ -18,7 +18,7 @@ private struct Library: Codable {
 }
 
 enum FylSyncSheet: String, Identifiable {
-    case add, rename, history, drive, confirm, settings, vault, conflicts
+    case add, rename, history, drive, confirm, settings, vault, conflicts, volume
     var id: String { rawValue }
 }
 
@@ -73,6 +73,7 @@ final class FylSyncModel: ObservableObject {
     @Published private var library = Library()
     @Published private(set) var selected: UUID?
     @Published private(set) var plan: Plan?
+    @Published private(set) var volumeReview: VolumeReview?
     @Published private(set) var conflictBatch: ConflictBatch?
     private var priorResolutions: [String:Resolution]?
     var canUndoBatch: Bool { priorResolutions != nil && idle && plan != nil }
@@ -82,6 +83,7 @@ final class FylSyncModel: ObservableObject {
     @Published var sheet: FylSyncSheet? {
         didSet {
             if sheet != oldValue { resetFileUse() }
+            if oldValue == .volume && sheet != .volume { volumeReview = nil }
             if oldValue == .conflicts && sheet != .conflicts { conflictBatch = nil }
         }
     }
@@ -551,12 +553,31 @@ final class FylSyncModel: ObservableObject {
         _ = save(next)
     }
 
+    func confirmVolume() {
+        guard sheet == .volume, let review = volumeReview, review.job == job, !busy, !demo,
+              let index = jobs.firstIndex(of: review.job) else { return }
+        sheet = nil
+        do {
+            var next = library
+            next.pairs[index] = try review.confirmed()
+            try SyncService.checkSeparation(next.pairs)
+            if save(next) { compare() }
+        } catch { self.error = error.localizedDescription }
+    }
+
     func compare() {
         guard let job, idle else { return }
         clear()
         if demo { plan = DemoLibrary.plan(for: job); return }
         if job.isDrive && (!connected || needsReconnect) { sheet = .drive; return }
         cancelLookup()
+        if !job.wholeDrives.isEmpty && job.volumePins == nil {
+            do {
+                volumeReview = try VolumeReview(job)
+                sheet = .volume
+            } catch { self.error = error.localizedDescription }
+            return
+        }
         run("Comparing folders", detail: "Reading file information…") { progress, cancelled, _ in
             try SyncService.compare(job, progress: progress, cancelled: cancelled)
         } finish: { result, stopped in

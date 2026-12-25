@@ -1,4 +1,4 @@
-# FylSync • Mac preview 0.9.2
+# FylSync • Mac preview 0.9.3
 
 [Download for Mac](https://github.com/reggieofarrell/fylsync/releases/latest) · [Website](https://reggieofarrell.github.io/fylsync/) · [Privacy policy](https://reggieofarrell.github.io/fylsync/privacy.html) · [Terms of use](https://reggieofarrell.github.io/fylsync/terms.html)
 
@@ -26,6 +26,14 @@ To explore the interface without touching any projects, run the example below in
 3. Keep the default **Two-way** mode and choose **Compare**. Review every direction before proceeding. A first comparison has no deletion history. A file found on one side will copy to the other. If both folders already match, use **Save comparison** once to establish their shared state.
 4. Check **Conflicts**, **Replacements** and **Deletions**. Uncheck any change to defer it. Search and the row filters only change what is visible. **Mac only** and **Drive only** (or **Left only** and **Right only**) show files present on just one side, including proposed deletions and conflicts. Verified renames appear under **Moves**. **Sync** includes every checked row, even hidden ones. Choose **Only results** to sync just the visible rows. **Write size** counts new and replacement file contents at each destination, including both extra copies from **Keep both**. Network traffic and free space requirements can differ. Cancel if any action is unexpected.
 5. Wait for success and compare once more before handing off. A fully synced pair will show no actions. Deferred differences can appear again. On the second Mac, compare and download all changes before opening the project.
+
+## Sync an external drive
+
+Select a writable external volume in the folder picker. Review the paths and confirm once when saving the pair. For a previously saved pair, choose **Compare** to do this. Confirmation records the identity of each local endpoint. It never starts a sync. If a drive goes missing or a different drive or folder appears in its place, reconnect the original. Create a new pair for a deliberate replacement. FylSync blocks whole startup and internal volumes. Use a dedicated folder outside the sync pair for a custom Version Vault.
+
+Whole-drive sync includes ordinary hidden files outside the built-in exclusions. Check **Sync Settings → Filters** and review the first comparison carefully. FylSync ignores GoodSync’s working files and starts its own history. If one side is missing a file, Two-way sync can copy it back. If both sides match, choose **Save comparison**.
+
+On HFS+, replacement uses two exclusive renames. The original briefly has a temporary name while FylSync installs the new file. If another writer takes the destination, FylSync keeps both copies and stops. Inspect any leftover `.fylsync-tmp-*` files and your recovery copies before continuing.
 
 ## Choose a Google Drive folder
 
@@ -105,7 +113,7 @@ Choose an action for different versions and, separately, whether to restore or d
 - If two versions differ from the last agreement, **Keep both** saves the right version as a sibling on both sides. The left version keeps the original filename. When one side was deleted and the other edited, this choice restores the surviving file. Choosing a missing side instead propagates its deletion.
 - A unique, unchanged file can appear as a move or rename after the first agreed version. FylSync checks the content hash on both sides and the recorded Drive file ID where applicable. It renames on disk or updates Drive metadata, keeping the same Drive ID. Duplicate content, edits or uncertain identity can leave separate creation and deletion rows or require review. FylSync installs new files before replacing existing files and processes deletions last. Empty folders are not copied or removed.
 - The app transfers ordinary file contents only. It does not replicate ownership, permissions, tags, filesystem metadata or executable bits between endpoints. Original local files are captured using an APFS clone or a full filesystem copy where supported. A destination is a new user-private file. Do not use this build for system folders, applications, library bundles, live databases, executables, cloud placeholders or folders requiring preservation of Mac metadata.
-- FylSync rejects symlinks, hard-linked files, resource forks, special files, ambiguous case or normalization, nested volumes and invalid paths. It skips Finder metadata, AppleDouble files, _gsdata_, .ffs_db, .ffs_lock and .ffs_tmp. Review Core/Endpoint.swift for exact patterns. Other hidden files can be shared, so pair only a dedicated project folder. Keep OAuth client files and secrets elsewhere.
+- FylSync rejects symlinks, hard-linked files, resource forks, special files, ambiguous case or normalization, nested volumes and invalid paths. It skips Finder metadata, AppleDouble files, _gsdata_, .ffs_db, .ffs_lock and .ffs_tmp. Review Core/Endpoint.swift for exact patterns. Other hidden files can be shared. Prefer dedicated project folders when possible. Keep OAuth client files and secrets elsewhere.
 
 ## Large files and interrupted transfers
 
@@ -163,7 +171,7 @@ One run is not an atomic transaction across all files. There is no automatic bat
 
 ## Source and tests
 
-Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.2`. The update checker requires a stable release with a matching versioned DMG.
+Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.3`. The update checker requires a stable release with a matching versioned DMG.
 
 Run `FYLSYNC_TEST_KEYCHAIN=1 Tests/drive-roundtrip.sh` to also exercise migration and removal with disposable credentials in a randomly named Keychain service. Regular tests skip this step.
 

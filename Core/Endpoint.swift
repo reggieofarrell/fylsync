@@ -97,6 +97,8 @@ struct Job: Codable, Identifiable, Equatable {
     var isDrive: Bool
     var settings = SyncSettings()
     var driveAccountID: String? = nil // hash of Drive permissionId, never a token
+    // Only whole-volume pairs store identities before their first successful sync.
+    var volumePins: [String:String]? = nil
 }
 enum Action: String, Codable, CaseIterable {
     case upload, download, deleteLocal, deleteRemote, conflict
@@ -243,7 +245,7 @@ struct SyncSettings: Codable, Equatable {
     }
 }
 extension Job {
-    enum CodingKeys: String, CodingKey { case id, name, local, remote, isDrive, settings, driveAccountID }
+    enum CodingKeys: String, CodingKey { case id, name, local, remote, isDrive, settings, driveAccountID, volumePins }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
@@ -251,6 +253,7 @@ extension Job {
         local = try c.decode(String.self, forKey: .local)
         remote = try c.decode(String.self, forKey: .remote)
         isDrive = try c.decode(Bool.self, forKey: .isDrive)
+        volumePins = try c.decodeIfPresent([String:String].self, forKey: .volumePins)
         driveAccountID = try c.decodeIfPresent(String.self, forKey: .driveAccountID)
         if let id = driveAccountID, !isDrive || !DriveLogin.valid(id) { throw DriveLogin.unavailable }
         settings = try c.decodeIfPresent(SyncSettings.self, forKey: .settings) ?? SyncSettings(vaultMode: .full)

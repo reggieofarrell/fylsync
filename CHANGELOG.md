@@ -2,6 +2,11 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.9.3 — 2026-12-25 (build 18)
+
+- Pair a whole writable external drive after a one-time warning. Existing pairs prompt on the next Compare. FylSync verifies drive and folder identities before comparing or syncing and keeps the startup volume protected.
+- Support replacing files on HFS+ disks that lack atomic file swaps. Preserve the original if another app creates a file at the destination during replacement.
+
 ## 0.9.2 — 2026-12-25 (build 17)
 
 - Skip eight more macOS metadata patterns on both sides of every pair. View all built-in exclusions in Sync settings → Filters. Previously synced copies stay in place and older vault records remain available.

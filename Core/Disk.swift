@@ -58,10 +58,22 @@ func readNames(_ folder: Descriptor, _ path: String) throws -> [String] {
         if name != "." && name != ".." { names.append(name) }
     }
 }
-func safeRoot(_ path: String) throws -> String {
+// Recognize mount slots even when disconnected. A leftover directory in /Volumes
+// must never be treated as an empty drive.
+func volumeSlot(_ path: String) -> Bool {
+    let parts = path.split(separator: "/")
+    return path.hasPrefix("/") && parts.count == 2 && parts[0].lowercased() == "volumes"
+}
+
+func safeRoot(_ path: String, allowVolume: Bool = false) throws -> String {
     guard path.hasPrefix("/"), !path.contains("\0") else { throw FylSyncError("Select an absolute folder path.") }
     let u = URL(fileURLWithPath: path, isDirectory: true)
-    guard let absolute = realpath(path,nil) else { throw posixFailure("Cannot resolve",path) }
+    guard let absolute = realpath(path,nil) else {
+        if volumeSlot(path) && errno == ENOENT {
+            throw FylSyncError("The drive at \(path) is disconnected. Reconnect the original drive and compare again.")
+        }
+        throw posixFailure("Cannot resolve",path)
+    }
     defer { free(absolute) }
     guard let resolved = String(validatingUTF8:absolute) else { throw FylSyncError("Folder path is not UTF-8.") }
     // /tmp and /var use the system's /private aliases. Never follow a user-chosen symlink.
@@ -70,11 +82,19 @@ func safeRoot(_ path: String) throws -> String {
     let reserved = ["/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/opt",
                     "/private/etc", "/private/var/db", NSHomeDirectory() + "/Library/Keychains",
                     NSHomeDirectory() + "/.ssh", NSHomeDirectory() + "/.gnupg"].map(foldName)
-    guard resolved == expected, resolved != "/", key != foldName(NSHomeDirectory()),
+    guard resolved != "/", key != "/system/volumes/data" else {
+        throw FylSyncError("FylSync can’t sync the entire startup disk. Choose a project folder instead.")
+    }
+    guard resolved == expected else {
+        throw FylSyncError("Choose the original folder without symbolic links in its path. Check \(path).")
+    }
+    guard !volumeSlot(resolved) || allowVolume else {
+        throw FylSyncError("Choose a folder inside \(path). An entire external drive requires a confirmed folder pair.")
+    }
+    guard key != foldName(NSHomeDirectory()),
           !["/users", "/private", "/volumes", "/private/var", "/private/tmp"].contains(key),
-          !(key.utf8.starts(with: "/volumes/".utf8) && key.utf8.split(separator:47).count < 3),
           !reserved.contains(where: { key == $0 || key.utf8.starts(with: ($0 + "/").utf8) })
-    else { throw FylSyncError("Choose a dedicated project folder without symlinked folders in its path. Check \(path).") }
+    else { throw FylSyncError("FylSync protects this location. Choose a dedicated project folder instead of \(path).") }
     return resolved
 }
 
@@ -87,16 +107,38 @@ final class Disk: Endpoint {
     private let rootID: String
     private let cancelled: Cancelled
     let identity: String
-    init(_ path: String, cancelled: @escaping Cancelled) throws {
-        self.path = try safeRoot(path)
+    init(_ path: String, allowVolume: Bool = false, cancelled: @escaping Cancelled) throws {
+        self.path = try safeRoot(path, allowVolume: allowVolume)
         self.cancelled = cancelled
         root = try Descriptor(open(self.path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY), self.path)
         let info = try root.info()
         device = info.st_dev
         rootID = fileID(info)
         // Filesystem device numbers can be assigned anew on reboot. Pin the volume UUID where available.
-        let vol = try URL(fileURLWithPath: self.path).resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+        let url = URL(fileURLWithPath: self.path, isDirectory: true)
+        let values = try url.resourceValues(forKeys: [.volumeUUIDStringKey, .isVolumeKey])
+        let vol = values.volumeUUIDString
+        if volumeSlot(self.path) || values.isVolume == true {
+            guard allowVolume, volumeSlot(self.path), values.isVolume == true else {
+                throw FylSyncError("Choose a folder or reconnect the original external drive at \(self.path).")
+            }
+            let mount = try url.resourceValues(forKeys: [.volumeURLKey, .volumeIsLocalKey, .volumeIsInternalKey,
+                .volumeIsEjectableKey, .volumeIsRemovableKey, .volumeIsRootFileSystemKey, .volumeIsReadOnlyKey])
+            // Removable media (including disk images) may have no internal-bus flag.
+            let removable = mount.volumeIsInternal == nil && mount.volumeIsEjectable == true && mount.volumeIsRemovable == true
+            guard mount.volume?.path == self.path, mount.volumeIsLocal == true,
+                  mount.volumeIsRootFileSystem == false, mount.volumeIsInternal == false || removable else {
+                throw FylSyncError("Only a locally mounted external drive can be synced in full. Choose a folder inside \(self.path).")
+            }
+            guard mount.volumeIsReadOnly == false else {
+                throw FylSyncError("The drive at \(self.path) is read-only. Reconnect it with write access.")
+            }
+            guard let vol, UUID(uuidString: vol) != nil else {
+                throw FylSyncError("FylSync can’t verify the identity of \(self.path). Choose a folder inside the drive.")
+            }
+        }
         identity = "disk:\(vol ?? String(device)):\(info.st_ino):\(info.st_birthtimespec.tv_sec):\(info.st_birthtimespec.tv_nsec)"
+        if allowVolume { try checkRoot() }
     }
     private func checkRoot() throws {
         let current = try Descriptor(open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY), path)
@@ -413,6 +455,42 @@ final class Disk: Endpoint {
         return verified
     }
 
+    #if FYLSYNC_TESTS
+    var afterSetAside: (() throws -> Void)?
+    #endif
+
+    // HFS+ supports exclusive rename but not RENAME_SWAP. Keep the original in
+    // the same directory until both files have passed normal post-write checks.
+    private func replaceWithoutSwap(in dir: Descriptor, name: String, path: String, previous: Descriptor,
+                                    staged: String, token: String) throws -> String {
+        let aside = ".fylsync-tmp-" + UUID().uuidString
+        let exclusive = UInt32(RENAME_EXCL)
+        guard renameatx_np(dir.raw, name, dir.raw, aside, exclusive) == 0 else {
+            throw posixFailure("Cannot set aside", path)
+        }
+        do {
+            #if FYLSYNC_TESTS
+            try afterSetAside?()
+            #endif
+            guard fsync(dir.raw) == 0 else { throw posixFailure("Cannot flush folder for", path) }
+            guard current(dir, aside, fileToken(try previous.info())), current(dir, staged, token) else {
+                throw FylSyncError("A file changed while replacing \(path).")
+            }
+            guard renameatx_np(dir.raw, staged, dir.raw, name, exclusive) == 0 else {
+                throw posixFailure("Cannot install", path)
+            }
+            return aside
+        } catch {
+            // Never overwrite a file created by another writer during the gap.
+            guard let info = try? previous.info(), current(dir, aside, fileToken(info)),
+                  renameatx_np(dir.raw, aside, dir.raw, name, exclusive) == 0 else {
+                throw FylSyncError("Couldn’t replace \(path). Check \(aside) beside it and the recovery copies before continuing.")
+            }
+            _ = fsync(dir.raw)
+            throw error
+        }
+    }
+
     // Recheck both sides after expensive I/O. Once rename succeeds, finish
     // verification before observing cancellation so no displaced file is lost.
     private func mutate(_ path: String, _ old: Stamp?, _ source: StagedFile?,
@@ -442,20 +520,24 @@ final class Disk: Endpoint {
         guard try fileID(pin.info()) == fileID(dir.info()) else { throw FylSyncError("Destination moved during sync.") }
         if let old, !current(dir, name, old.token) { throw FylSyncError("Target changed at \(path).") }
         if let incoming, !current(dir, temp, incoming.stamp.token) { throw FylSyncError("Temporary file changed at \(path).") }
+        var displacedName = temp
         if incoming == nil {
             guard previous != nil, renameatx_np(dir.raw, name, dir.raw, temp, UInt32(RENAME_EXCL)) == 0 else {
                 throw posixFailure("Cannot set aside", path)
             }
-        } else {
-            guard renameatx_np(dir.raw, temp, dir.raw, name, UInt32(previous == nil ? RENAME_EXCL : RENAME_SWAP)) == 0 else {
-                throw posixFailure("Cannot install", path)
+        } else if renameatx_np(dir.raw, temp, dir.raw, name, UInt32(previous == nil ? RENAME_EXCL : RENAME_SWAP)) != 0 {
+            let failure = errno
+            guard failure == ENOTSUP, let previous, let incoming else {
+                throw posixFailure("Cannot install", path, failure)
             }
+            displacedName = try replaceWithoutSwap(in: dir, name: name, path: path, previous: previous,
+                                                   staged: temp, token: incoming.stamp.token)
         }
         temporary = nil
         var displacedToken: String?
         if let previous, let old {
             do {
-                let displaced = try openFile(dir, temp)
+                let displaced = try openFile(dir, displacedName)
                 let verified = try stamp(displaced, path, allowCancel: false)
                 guard try fileID(displaced.info()) == fileID(previous.info()),
                       verified.size == old.size, verified.digest == old.digest else {
@@ -463,7 +545,7 @@ final class Disk: Endpoint {
                 }
                 displacedToken = verified.token
             } catch {
-                throw FylSyncError("Concurrent change at \(path). Stopped with displaced item preserved as \(temp) beside it. Review both files and recovery copies.")
+                throw FylSyncError("Concurrent change at \(path). Stopped with displaced item preserved as \(displacedName) beside it. Review both files and recovery copies.")
             }
         }
         var result: Stamp?
@@ -473,15 +555,15 @@ final class Disk: Endpoint {
             guard try fileID(installed.info()) == fileID(incoming.descriptor.info()),
                   actual.size == incoming.stamp.size, actual.digest == incoming.stamp.digest,
                   current(dir, name, actual.token) else {
-                throw FylSyncError("Installed file verification failed at \(path). Check recovery copies and \(temp).")
+                throw FylSyncError("Installed file verification failed at \(path). Check recovery copies and \(displacedName).")
             }
             result = actual
         }
         if let displacedToken {
-            guard current(dir, temp, displacedToken) else {
-                throw FylSyncError("Displaced file changed. Review \(temp) beside \(path) and the recovery copies.")
+            guard current(dir, displacedName, displacedToken) else {
+                throw FylSyncError("Displaced file changed. Review \(displacedName) beside \(path) and the recovery copies.")
             }
-            guard unlinkat(dir.raw, temp, 0) == 0 else { throw posixFailure("Cannot finish staging", temp) }
+            guard unlinkat(dir.raw, displacedName, 0) == 0 else { throw posixFailure("Cannot finish staging", displacedName) }
         }
         guard fsync(dir.raw) == 0 else { throw posixFailure("Cannot flush directory for", path) }
         return result

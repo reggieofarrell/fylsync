@@ -16,6 +16,7 @@ Scripts/test-rules.sh
 Tests/test-retention.sh
 Tests/test-restore.sh "$@"
 Scripts/test-volumes.sh
+Scripts/test-drive-roots.sh
 Tests/Transport/check.sh
 Engine/recovery-test.sh
 Tests/drive-roundtrip.sh

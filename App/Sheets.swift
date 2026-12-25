@@ -10,6 +10,7 @@ struct PairEditor: View {
     @State private var remote = ""
     @State private var chosen: DriveChoice?
     @State private var browsing = false
+    @State private var volumeReview: VolumeReview?
     @State private var pasting = false
     @StateObject private var validator = FolderBrowser()
     @State private var accountID: String?
@@ -88,6 +89,15 @@ struct PairEditor: View {
             issue = nil
         }
         .onDisappear { validator.stop() }
+        .sheet(item: $volumeReview) { review in
+            WholeDriveWarning(job: review.job, comparing: false, cancel: { volumeReview = nil }) {
+                volumeReview = nil
+                do {
+                    let pair = try review.confirmed()
+                    model.addOrRename(pair, chosen: drive ? verified : nil)
+                } catch { issue = error.localizedDescription }
+            }
+        }
         .sheet(isPresented:$browsing) {
             DrivePicker(browser: FolderBrowser(accountID: accountID)) { selected in
                 chosen = selected
@@ -193,10 +203,47 @@ struct PairEditor: View {
             let pair = Job(name: cleanName, local: local, remote: other, isDrive: drive,
                            settings: SyncSettings(vaultMode: vaultMode), driveAccountID: drive ? accountID : nil)
             try SyncService.checkSeparation(model.jobs + [pair])
+            if !pair.wholeDrives.isEmpty {
+                volumeReview = try VolumeReview(pair)
+                return
+            }
+            for path in pair.diskPaths { _ = try safeRoot(path) }
             model.addOrRename(pair, chosen: drive ? verified : nil)
         } catch {
             issue = error.localizedDescription
         }
+    }
+}
+
+struct WholeDriveWarning: View {
+    let job: Job
+    let comparing: Bool
+    let cancel: () -> Void
+    let confirm: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            Label(job.wholeDrives.count == 1 ? "Use an entire external drive?" : "Use both entire drives?",
+                  systemImage: "exclamationmark.triangle.fill")
+                .font(.title2.bold()).foregroundStyle(Color.ochre)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(job.diskPaths, id: \.self) { path in
+                    Label(path, systemImage: volumeSlot(path) ? "externaldrive" : "folder")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if job.isDrive { Label("Google Drive", systemImage: "cloud") }
+            }.padding(12).frame(maxWidth: .infinity, alignment: .leading).fylsyncPanel()
+            Text("Whole-drive sync can include hidden files across every folder. Built-in exclusions still apply. Sync can replace or delete files.")
+            Text("FylSync starts with its own history. Review one-sided files carefully if you used another sync app. A missing file may be copied back.")
+            Text("FylSync will remember these locations for this pair and check their identities before syncing. Confirming won’t transfer files.")
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button(comparing ? "Continue to Compare" : "Save Pair", action: confirm)
+                    .buttonStyle(.borderedProminent)
+            }
+        }.fixedSize(horizontal: false, vertical: true).padding(24).frame(width: 485)
     }
 }
 

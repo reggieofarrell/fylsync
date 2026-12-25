@@ -162,6 +162,11 @@ private struct FylSyncWindow: View {
         .sheet(item: $model.sheet) { sheet in
             switch sheet {
             case .add: PairEditor(model: model)
+            case .volume:
+                if let review = model.volumeReview {
+                    WholeDriveWarning(job: review.job, comparing: true,
+                                      cancel: { model.sheet = nil }, confirm: model.confirmVolume)
+                }
             case .rename: if let job = model.job { PairEditor(model: model, editing: job) }
             case .drive: DriveSettings(model: model)
             case .history: HistoryView(model: model)

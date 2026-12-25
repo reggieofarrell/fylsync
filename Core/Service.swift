@@ -154,6 +154,57 @@ private struct Snapshots {
     let plan: Plan
     let stopped: Pending?
 }
+extension Job {
+    var diskPaths: [String] { isDrive ? [local] : [local, remote] }
+    var wholeDrives: [String] { diskPaths.filter(volumeSlot) }
+
+    // All disk endpoints are pinned together, including the backup subfolder.
+    // No implicit re-approval if a different disk later appears at the same path.
+    func openDisk(_ path: String, cancelled: @escaping Cancelled) throws -> Disk {
+        if wholeDrives.isEmpty && volumePins == nil { return try Disk(path, cancelled: cancelled) }
+        guard let pins = volumePins, Set(pins.keys) == Set(diskPaths), let expected = pins[path] else {
+            throw FylSyncError("Choose Compare to confirm the external drive for this pair first.")
+        }
+        let disk = try Disk(path, allowVolume: true, cancelled: cancelled)
+        guard disk.identity == expected else {
+            throw FylSyncError("The drive or folder at \(path) has changed. Reconnect the original or create a new pair for the replacement.")
+        }
+        return disk
+    }
+}
+
+struct VolumeReview: Identifiable {
+    let job: Job
+    var id: UUID { job.id }
+    private let pins: [String:String]
+
+    init(_ job: Job) throws {
+        guard !job.wholeDrives.isEmpty, job.volumePins == nil else {
+            throw FylSyncError("This pair doesn’t need drive confirmation.")
+        }
+        try SyncService.checkLocation(job)
+        var captured = [String:String]()
+        for path in job.diskPaths {
+            let disk = try Disk(path, allowVolume: true, cancelled: { false })
+            guard !overlaps(disk.path, SyncService.home.resolvingSymlinksInPath().path),
+                  !captured.keys.contains(where: { overlaps($0, disk.path) }),
+                  !captured.values.contains(disk.identity) else {
+                throw FylSyncError("Choose separate folders outside FylSync’s app data. Neither can contain the other.")
+            }
+            captured[path] = disk.identity
+        }
+        self.job = job
+        pins = captured
+    }
+
+    func confirmed() throws -> Job {
+        var pair = job
+        pair.volumePins = pins
+        for path in pair.diskPaths { _ = try pair.openDisk(path, cancelled: { false }) }
+        return pair
+    }
+}
+
 enum SyncService {
     static var home: URL {
         #if FYLSYNC_TESTS
@@ -206,7 +257,7 @@ enum SyncService {
     }
 
     static func checkSeparation(_ jobs: [Job]) throws {
-        let roots = jobs.flatMap { $0.isDrive ? [$0.local] : [$0.local, $0.remote] }
+        let roots = jobs.flatMap(\.diskPaths)
         for location in jobs.compactMap({ $0.settings.vaultLocation }) {
             guard !overlaps(location.path, home.resolvingSymlinksInPath().path),
                   !roots.contains(where: { overlaps(location.path, URL(fileURLWithPath: $0).standardizedFileURL.resolvingSymlinksInPath().path) }) else {
@@ -238,14 +289,14 @@ enum SyncService {
     }
     private static func openPair(_ j: Job, _ cancelled: @escaping Cancelled) throws -> (Endpoint,Endpoint) {
         try checkLocation(j)
-        let a = try Disk(j.local, cancelled: cancelled)
+        let a = try j.openDisk(j.local, cancelled: cancelled)
         let appRoot = home.resolvingSymlinksInPath().path
         guard !overlaps(a.path, appRoot) else { throw FylSyncError("Choose a folder separate from FylSync’s data.") }
         if j.isDrive {
             guard let id = j.driveAccountID else { throw DriveLogin.unavailable }
             return (a, try GoogleDrive(folder: j.remote, accountID: id, cancelled: cancelled))
         }
-        let b = try Disk(j.remote, cancelled: cancelled)
+        let b = try j.openDisk(j.remote, cancelled: cancelled)
         guard !overlaps(a.path, b.path), !overlaps(b.path, appRoot), a.identity != b.identity else {
             throw FylSyncError("Choose two separate folders. Neither can contain the other or FylSync’s data.")
         }
