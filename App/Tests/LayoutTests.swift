@@ -61,7 +61,19 @@ struct LayoutTests {
         _ = try capture(WorkProgress(model:model,status:work).frame(width:700,height:360), "progress")
         let account = DriveAccount(permissionID: "test", name: "Studio Test", email: "studio@example.org", photo: nil)
         model.sampleAccount(nil)
-        let setup = try capture(DriveSettings(model:model, configured:nil), "setup")
+        let initial = try capture(DriveSettings(model:model), "setup")
+        // A leftover client file from an earlier release must never bypass the wizard.
+        #if FYLSYNC_TESTS
+        let home = SyncService.home
+        precondition(home.deletingLastPathComponent().lastPathComponent.hasPrefix("FylSync-layout-"))
+        let oldClient = home.appendingPathComponent("Configuration/GoogleDesktop.json")
+        try FileManager.default.createDirectory(at: oldClient.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fixture = Data(#"{"installed":{"client_id":"test.apps.googleusercontent.com","client_secret":"sample"}}"#.utf8)
+        try fixture.write(to: oldClient, options: .withoutOverwriting)
+        let withLegacyFile = try capture(DriveSettings(model:model), "setup-legacy-file")
+        let unchanged = try Data(contentsOf: oldClient)
+        precondition(initial == withLegacyFile && unchanged == fixture, "Legacy file changed the setup screen or was modified")
+        #endif
         let sampleDesktop = GoogleClient(client_id: "sample.apps.googleusercontent.com", client_secret: "sample")
         let file = DesktopClientFile(client: sampleDesktop, projectID: "personal-mode-app-123456")
         let missing = DesktopClientFile(client: sampleDesktop, projectID: nil)
@@ -76,10 +88,8 @@ struct LayoutTests {
         model.driveError = "Google refused Drive access. Check that the Drive API is enabled for this project and your account has access. If you just enabled it, wait a moment and try again."
         try wizard(.review(file), "personal-retry")
         model.driveError = nil
-        let signIn = try capture(DriveSettings(model:model, configured:directory), "sign-in")
-        precondition(setup != signIn)
         model.sampleAccount(account, expired:true)
-        _ = try capture(DriveSettings(model:model, configured:nil), "expired")
+        _ = try capture(DriveSettings(model:model), "expired")
         model.sampleAccount(account)
         _ = try capture(DriveSettings(preview:model), "advanced")
         _ = try capture(PairEditor(model:model), "new")

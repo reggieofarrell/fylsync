@@ -14,7 +14,6 @@ struct GoogleClient: Codable {
 }
 
 enum DriveSignIn {
-    case desktop(URL)
     case reviewed(GoogleClient)
     case reconnect
 }
@@ -127,12 +126,6 @@ extension GoogleDrive {
         }
     }
 
-    static var configuredClient: URL? {
-        let file = SyncService.home.appendingPathComponent("Configuration/GoogleDesktop.json")
-        if FileManager.default.fileExists(atPath: file.path) { return file }
-        return Bundle.main.url(forResource: "GoogleDesktop", withExtension: "json")
-    }
-
     static func savedAccount() -> DriveAccount? {
         try? GoogleCredential.load(interactive: false).account
     }
@@ -152,9 +145,6 @@ extension GoogleDrive {
         let client: GoogleClient
         let expectedID: String?
         switch source {
-        case .desktop(let file):
-            client = try DesktopClientFile.read(file).client
-            expectedID = nil
         case .reviewed(let selected):
             client = selected
             expectedID = nil

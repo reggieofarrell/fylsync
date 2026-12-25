@@ -56,7 +56,7 @@ func checkGoogleSignIn() throws {
     }
     for bad in ["{}", "{\"web\":" + client + "}", "{\"installed\":{}}", String(repeating:"x",count:65536)] {
         try Data(bad.utf8).write(to:file)
-        refused("Desktop") { try connect(.desktop(file)) }
+        refused("Desktop") { try DesktopClientFile.read(file) }
     }
     try Data(("{\"installed\":" + client + "}").utf8).write(to:file)
     let generic = try DesktopClientFile.read(file)
@@ -88,7 +88,7 @@ func checkGoogleSignIn() throws {
     precondition(review.index == 3 && review.previous.index == 2 && review.previous.previous.index == 1)
     precondition(review.previous.previous.previous.index == 0 && writes == 0 && server.requests == 0)
     refresh = nil
-    refused("offline") { try connect(.desktop(file)) }
+    refused("offline") { try connect(.reviewed(chosen.client)) }
     precondition(server.requests == 0)
     refresh = "first"
     // A different file at the same path cannot change a client already reviewed.

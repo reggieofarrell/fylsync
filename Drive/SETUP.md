@@ -17,7 +17,7 @@ Open **Google Drive** in the sidebar. The standard installer includes no Google 
 
 ## Existing connections and Desktop clients
 
-If you already have a Desktop app JSON, skip creation with **I have the JSON**. If your Mac already has a configured client, use **Sign in with Google** directly or choose **Set up a personal connection…** to use the wizard. A working connection needs no changes. To switch clients, disconnect the current account first. Verify the new account has access to the folders you intend to sync.
+If you already have a Desktop app JSON, skip creation with **I have the JSON**. FylSync only uses a client you explicitly import through the wizard. Previous configuration files remain on disk and are ignored. A working connection needs no changes. To switch clients, disconnect the current account first. Verify the new account has access to the folders you intend to sync.
 
 **Reconnect** starts a browser sign-in with the client saved in Keychain. FylSync compares the Google account ID with the ID captured at sign-in. Choosing another account leaves the saved connection in place. For older credentials without an ID, double-check the account on the first reconnect.
 
@@ -36,12 +36,6 @@ The app opens Google in the system browser, uses PKCE and a random state, then r
 Each saved pair can also have a transfer cache inside `~/Library/Application Support/FylSync/Transfers/`. It can contain partial file data and sensitive upload session URLs. Keep those URLs and the entire cache private. Exclude them from project shares, screenshots, logs and support bundles.
 
 Disconnect removes the local Keychain item. It does not revoke the Google grant, remove your original JSON, erase project files or remove local recovery copies. To revoke access, review [Google Account connections](https://myaccount.google.com/connections). Switching users changes the identity of the pair.
-
-## Configure a Mac or a private test build
-
-Standard builds contain no OAuth client. To show **Sign in with Google** on one Mac, put the downloaded Desktop app JSON in `~/Library/Application Support/FylSync/Configuration/GoogleDesktop.json` with owner-only access. This file takes precedence over any packaged client. Disconnect removes the Keychain sign-in and leaves this configuration available for next time.
-
-For invited testers, the project owner can explicitly build a separate private disk image with `./Scripts/package.sh --private-client "/absolute/path/to/desktop.json"`. The default private output is `.build/private/FylSync.dmg`. The builder copies just the desktop client ID and client secret into the app. Anyone with the app can extract both. Keep that build private. Each tester still needs their own Google sign-in and consent. Never include a token, user account grant or service account key. Keep client files outside the source tree. The ordinary `./Scripts/package.sh` command always produces a client-free build.
 
 ## Optional live connection tests
 

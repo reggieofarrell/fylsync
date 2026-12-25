@@ -2,6 +2,12 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.8.1 — 2026-12-24 (build 14)
+
+- All new Google Drive connections now start in the Personal mode wizard. FylSync ignores preconfigured client files and leaves them in place.
+- Removed the build and packaging option for embedding a Google OAuth client.
+- Existing authorized connections can still reconnect through Keychain. This release continues to use one Google account per Mac.
+
 ## 0.8.0 — 2026-12-24 (build 13)
 
 - Added a four-step Google Personal mode wizard. Each collaborator can connect with a Desktop app client they create in their own Google account.

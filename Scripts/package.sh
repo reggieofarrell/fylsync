@@ -2,9 +2,11 @@
 # Personal test build. No external signing, publishing or installation.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-default="$PWD/.build"
-if [[ ${1:-} == --private-client ]]; then default="$default/private"; fi
-out="${BUILD_DIR:-$default}"
+if [[ $# -gt 1 || ( $# -eq 1 && "${1:-}" != --preview ) ]]; then
+    echo "Usage: $0 [--preview]" >&2
+    exit 2
+fi
+out="${BUILD_DIR:-$PWD/.build}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 BUILD_DIR="$out" Scripts/build.sh "$@"

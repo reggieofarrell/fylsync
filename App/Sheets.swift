@@ -185,18 +185,13 @@ struct PairEditor: View {
 
 struct DriveSettings: View {
     @ObservedObject var model: FylSyncModel
-    private let configured: URL?
-    @State private var personal = false
     @State private var setup: PersonalSetup = .create
-    private var settingUp: Bool { !model.connected && (personal || configured == nil) }
-    init(model: FylSyncModel, configured: URL? = GoogleDrive.configuredClient) {
+    init(model: FylSyncModel) {
         self.model = model
-        self.configured = configured
     }
     #if FYLSYNC_LAYOUT_TESTS
     init(preview model: FylSyncModel) {
         self.model = model
-        configured = nil
         _expanded = State(initialValue: true)
         _advanced = State(initialValue: true)
         _secondAccount = State(initialValue: true)
@@ -216,52 +211,33 @@ struct DriveSettings: View {
             Label("Google Drive", systemImage: "cloud").font(.title2.bold())
             if let work = model.work {
                 WorkProgress(model: model, status: work)
-            } else if settingUp {
+            } else if !model.connected {
                 PersonalSetupView(model: model, step: $setup) {
                     setup = .create
-                    personal = false
-                    if configured == nil { model.sheet = nil }
+                    model.sheet = nil
                 }
             } else {
-                if model.connected {
-                    accountHeader
-                    Text("All Drive pairs use this account. Disconnect to switch accounts. You can also [revoke access at Google](https://myaccount.google.com/connections).")
-                        .font(.callout).foregroundStyle(.secondary)
-                    if model.needsReconnect {
-                        Label("Access expired or was revoked. Reconnect to continue.", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(Color.ochre)
-                    } else {
-                        Divider()
-                        driveTest
-                    }
+                accountHeader
+                Text("All Drive pairs use this account. Disconnect to switch accounts. You can also [revoke access at Google](https://myaccount.google.com/connections).")
+                    .font(.callout).foregroundStyle(.secondary)
+                if model.needsReconnect {
+                    Label("Access expired or was revoked. Reconnect to continue.", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.ochre)
                 } else {
-                    Text("FylSync needs permission to see, edit, create and delete **all your Google Drive files** to sync existing folders. Review the requested access before continuing.")
-                    Text("Check the app and account in your browser. FylSync saves your sign-in in this Mac’s Keychain.")
-                        .font(.callout).foregroundStyle(.secondary)
                     Divider()
-                    if let configured {
-                        Button("Sign in with Google") { model.drive(.desktop(configured)) }
-                            .buttonStyle(.borderedProminent).controlSize(.large)
-                        Button("Set up a personal connection…") {
-                            model.driveError = nil
-                            setup = .create
-                            personal = true
-                        }.buttonStyle(.link)
-                    }
+                    driveTest
                 }
                 if let error = model.driveError { Text(error).foregroundStyle(Color.danger) }
                 HStack {
-                    if model.connected {
-                        Button("Disconnect…", role: .destructive) { remove = true }
-                        Button("Reconnect…") { resetTest(); model.drive(.reconnect) }
-                    }
+                    Button("Disconnect…", role: .destructive) { remove = true }
+                    Button("Reconnect…") { resetTest(); model.drive(.reconnect) }
                     Spacer()
                     Button("Done") { model.sheet = nil }.keyboardShortcut(.defaultAction)
                 }
             }
-        }.fixedSize(horizontal: false, vertical: true).padding(23).frame(width: settingUp ? 540 : 516)
+        }.fixedSize(horizontal: false, vertical: true).padding(23).frame(width: model.connected ? 516 : 540)
         .onChange(of: model.connected) {
-            if model.connected { setup = .create; personal = false }
+            if model.connected { setup = .create }
         }
         .task { await model.loadDriveAccount() }
         .onAppear { if !model.demo { model.driveError = nil; resetTest() } }
