@@ -367,7 +367,7 @@ struct Session {
             }
         }
         let base = try baseline()
-        let old = (base?.files ?? [:]).filter { !exclusions.excludes($0.key, false) }
+        let old = (base?.files ?? [:]).filter { !exclusions.excludesSavedPath($0.key) }
         let uncertain = Set(base?.uncertain ?? [])
         let stopped = try pending(base)
         let (left, right) = try scanPair()
@@ -756,12 +756,13 @@ struct Session {
             var uncertain = Set(snap.base?.uncertain ?? [])
             let observed = Set(files.keys).union(left.keys).union(right.keys).union(before.keys).union(uncertain)
             for path in observed {
-                if !exclusions.excludes(path,false), left[path] == right[path] {
+                let excluded = exclusions.excludesSavedPath(path)
+                if !excluded, left[path] == right[path] {
                     files[path] = left[path]
                     tokens[path] = r[path]?.token
                     uncertain.remove(path)
                 } else if let old = snap.stopped?.before[path],
-                          old.unresolved || old.local != l[path] || old.remote != r[path] || exclusions.excludes(path,false) {
+                          old.unresolved || old.local != l[path] || old.remote != r[path] || excluded {
                     uncertain.insert(path)
                 }
             }

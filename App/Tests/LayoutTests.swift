@@ -65,6 +65,11 @@ struct LayoutTests {
         custom.settings.exclusions = ["Backup/", "*.asd", "**/*.tmp"]
         _ = try capture(PairSettingsView(model:model, job: custom), "settings")
         _ = try capture(PairSettingsView(model:model, job: custom, section:.exclusions), "exclusions")
+        _ = try capture(BuiltInExclusionsView(), "built-in-exclusions")
+        var local = DemoLibrary.jobs[1]
+        local.settings.inclusions = ["/Sessions/Take 1.wav", "/Bounces/"]
+        local.settings.exclusions = ["*.tmp", "/Scratch/"]
+        _ = try capture(PairSettingsView(model:model, job:local, section:.exclusions), "local-filters")
         _ = try capture(PairSettingsView(model:model, job: custom, section:.vault), "retention")
         custom.settings.vaultMode = .off
         _ = try capture(PairSettingsView(model:model, job: custom, section:.vault), "vault-off")

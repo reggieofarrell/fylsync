@@ -44,6 +44,118 @@ import Darwin
         @discardableResult func apply(_ p:Plan, _ choices:[String:Resolution] = [:]) throws -> URL {
             try SyncService.apply(p,resolutions:choices,progress:quiet,cancelled:{false})
         }
+        do {
+            let names = [".DocumentRevisions-V100", ".DocumentRevisions-V100-bad-1", ".TemporaryItems",
+                         ".Trash", ".VolumeIcon.icns", ".com.apple.timemachine.", ".com.apple.timemachine.supported",
+                         ".AppleDouble", ".AppleDB", ".AppleDesktop"]
+            let existing = [".DS_Store", ".localized", ".Spotlight-V100", ".Trashes", ".fseventsd", "Icon\r",
+                            "._mix.wav", "_gsdata_", "x.ffs_db", "x.ffs_lock", "x.ffs_tmp"]
+            let ordinary = ["_BACKUP", "DISTRIBUTE", ".Trashcan", ".TemporaryItems2", ".VolumeIcon.icns.bak",
+                            ".AppleDouble2", ".AppleDB.txt", ".AppleDesktop-x", ".com.apple.timemachine",
+                            ".DocumentRevisions-V99", "notes.AppleDB", ".gitignore", "Icon"]
+            let job = try pair()
+            let filters = Exclusions(job.settings)
+            for name in names + existing {
+                try expect(ignoreName(name) && ignoreName(name.uppercased()), "built-in name \(name)")
+                try reject { try validatePath("nested/" + name + "/file") }
+            }
+            for name in names {
+                let path = "Top/" + name.uppercased() + "/Private/data"
+                try expect(filters.excludesSavedPath(name) && filters.excludesSavedPath(path), "previously tracked \(name)")
+                try validatePath(path, archived: true)
+                try put(job.local, path, "left")
+                try put(job.remote, name, "right")
+            }
+            for invalid in ["../x", "a/.DS_Store", ".fylsync-tmp-x", "a//b", ".Trash/../x"] {
+                try reject { try validatePath(invalid, archived: true) }
+            }
+            for name in ordinary {
+                try expect(!ignoreName(name) && !filters.excludesSavedPath("Top/" + name + "/file"), "near match \(name)")
+                try put(job.local, name + "/file", "ok")
+            }
+            // Opening this special item would abort Compare. Skip the parent first.
+            try fm.createSymbolicLink(at: url(job.local, "Top/.TRASH/link"), withDestinationURL: root)
+            let first = try plan(job)
+            try expect(Set(first.changes.map(\.path)) == Set(ordinary.map { $0 + "/file" }), "only ordinary names included by default")
+            try apply(first)
+            var mirror = job
+            mirror.settings.mode = .mirror
+            mirror.settings.inclusions = ["**"]
+            for reverse in [false, true] {
+                mirror.settings.reverse = reverse
+                try expect(try plan(mirror).changes.isEmpty, "explicit include cannot mirror metadata")
+            }
+            for name in names {
+                try expect(read(job.remote,name) == "right" && read(job.local,"Top/" + name.uppercased() + "/Private/data") == "left", "existing metadata untouched")
+            }
+            let disk = try Disk(job.local, cancelled: { false })
+            try reject { try disk.restoreDestination(for: "nested/.TemporaryItems/saved") }
+            let pickerRoot = try FilterDraft.root(for: job, right: true)
+            var draft = FilterDraft(job.settings)
+            try reject { try draft.add([url(job.remote,".VolumeIcon.icns")], in: pickerRoot, match:.path, to:.include) }
+            try expect(draft.include.isEmpty && draft.exclude.isEmpty, "built-ins stay separate from editable filters")
+        }
+
+        // Exercise picker selections against a real two-way comparison, including literal glob symbols.
+        do {
+            var picked = try pair()
+            let left = try FilterDraft.root(for: picked, right: false)
+            let right = try FilterDraft.root(for: picked, right: true)
+            let drive = Job(name: "Test", local: picked.local, remote: "drive-id", isDrive: true)
+            try expect(try FilterDraft.root(for: drive, right: true) == left, "Drive always uses the local picker")
+            let take = "Sessions/Mix [01] **?.als"
+            let folder = "Audio/Drums"
+            try put(picked.local, take, "session")
+            try put(picked.local, "Sessions/Mix [01] 123.als", "other")
+            try put(picked.remote, folder + "/Deep/Kick.wav", "audio")
+            try put(picked.remote, folder + "/Scratch.wav", "skip")
+            try put(picked.remote, "Other/Drums/Deep/Kick.wav", "outside")
+            let file = left.appendingPathComponent(take)
+            let drums = right.appendingPathComponent(folder)
+            let scratch = drums.appendingPathComponent("Scratch.wav")
+            var draft = FilterDraft(picked.settings)
+            draft.include = "  *.txt  \n"
+            try expect(try draft.add([file, file], in: left, match: .path, to: .include) == 1, "count unique patterns added")
+            try expect(try draft.add([file], in: left, match: .path, to: .include) == 0, "report already listed")
+            try draft.add([drums], in: right, match: .path, to: .include)
+            try draft.add([scratch], in: right, match: .path, to: .exclude)
+            try expect(draft.include == "  *.txt  \n/Sessions/Mix \\[01\\] \\*\\*\\?.als\n/Audio/Drums/", "literal selection, duplicate and handwritten rules")
+            try expect(draft.exclude == "/Audio/Drums/Scratch.wav", "right-side relative path")
+            draft.apply(to: &picked.settings)
+            let preview = try plan(picked)
+            try expect(Set(preview.changes.map { $0.path }) == [take, folder + "/Deep/Kick.wav"], "picker rules on both sides")
+            try apply(preview)
+            try expect(read(picked.remote,take) == "session" && read(picked.local,folder + "/Deep/Kick.wav") == "audio", "picker sync")
+            try expect(read(picked.local,folder + "/Scratch.wav") == nil && read(picked.remote,"Sessions/Mix [01] 123.als") == nil, "literal match protects other files")
+
+            var other = FilterDraft(SyncSettings(exclusions: ["*.asd", "Backup/", "*.WAV"]))
+            let backup = left.appendingPathComponent("backup")
+            try put(picked.local, "backup/audio.ASD", "metadata")
+            try other.add([backup], in: left, match: .name, to: .exclude)
+            try other.add([backup.appendingPathComponent("audio.ASD")], in: left, match: .type, to: .exclude)
+            try other.add([scratch], in: right, match: .type, to: .exclude)
+            try expect(other.exclude == "*.WAV", "preset and manual rule deduplication ignores case")
+            try other.add([scratch, drums.appendingPathComponent("Deep/Kick.wav")], in: right, match: .type, to: .include)
+            try other.add([drums, scratch], in: right, match: .name, to: .exclude)
+            try expect(other.include == "*.wav" && other.exclude == "*.WAV\nDrums/\nScratch.wav", "extension and name generation")
+
+            let sibling = url(picked.local + "-other", "take.wav")
+            try put(picked.local + "-other", "take.wav", "outside")
+            try put(picked.local, "notes", "no extension")
+            try put(picked.local, "space ", "trailing space")
+            let link = left.appendingPathComponent("link")
+            try fm.createSymbolicLink(at: link, withDestinationURL: right)
+            for invalid in [left, sibling, scratch, link, link.appendingPathComponent(folder), left.appendingPathComponent("space "), left.appendingPathComponent("missing")] {
+                try reject { try other.add([file, invalid], in: left, match: .path, to: .include) }
+            }
+            for invalid in [backup, left.appendingPathComponent("notes")] {
+                try reject { try other.add([file, invalid], in: left, match: .type, to: .include) }
+            }
+            try expect(other.include == "*.wav", "a bad selection never partially changes the editor")
+            other.include = (1...195).map { "/file\($0)" }.joined(separator:"\n")
+            try reject { try other.add([file], in:left, match:.path, to:.include) }
+            try expect(other.include.hasSuffix("/file195"), "combined pattern limit preserves edits")
+        }
         var filtered = try pair()
         try put(filtered.local,"Songs/Deep/Take1.WAV","audio")
         try put(filtered.local,"Songs/Deep/Take2.wav","skipped")
@@ -73,7 +185,7 @@ import Darwin
         try expect(try JSONDecoder().decode(Job.self,from: JSONSerialization.data(withJSONObject:legacy)) == job,"legacy library")
         job.settings.exclusions = ["*.asd","Backup/","/Private/","Sounds/**/mix?.WAV","temp*","/root-only"]
         try expect(try JSONDecoder().decode(Job.self,from:JSONEncoder().encode(job)) == job,"stored rules")
-        for invalid in ["", "/", "a//b", "a/../b", "a\\b", "a**b", "a\nb", "[ab]"] {
+        for invalid in ["", "/", "a//b", "a/../b", "a\\b", "a**b", "a\nb", "[ab]", "a\\", "a\\.", "a\\***", "a\\[b]"] {
             var settings = job.settings; settings.exclusions = [invalid]
             try reject { try settings.validate() }
         }

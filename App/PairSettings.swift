@@ -8,10 +8,11 @@ struct PairSettingsView: View {
     let job: Job
     @State private var section: Section
     @State private var draft: SyncSettings
-    @State private var patterns: String
-    @State private var include: String
-    @State private var analysisFiles: Bool
-    @State private var backups: Bool
+    @State private var filters: FilterDraft
+    @State private var match = FilterDraft.Match.path
+    @State private var pickRight = false
+    @State private var showBuiltIns = false
+    @State private var pickerFeedback: (target: FilterDraft.Target, count: Int)?
     @State private var runs: String
     @State private var age: String
     @State private var size: String
@@ -26,10 +27,7 @@ struct PairSettingsView: View {
         let settings = job.settings
         _section = State(initialValue: section)
         _draft = State(initialValue: settings)
-        _analysisFiles = State(initialValue: settings.exclusions.contains("*.asd"))
-        _backups = State(initialValue: settings.exclusions.contains("Backup/"))
-        _include = State(initialValue: (settings.inclusions ?? []).joined(separator: "\n"))
-        _patterns = State(initialValue: settings.exclusions.filter { $0 != "*.asd" && $0 != "Backup/" }.joined(separator: "\n"))
+        _filters = State(initialValue: FilterDraft(settings))
         _runs = State(initialValue: settings.keepRuns.map(String.init) ?? "")
         _age = State(initialValue: settings.keepDays.map(String.init) ?? "")
         _size = State(initialValue: settings.maxVaultBytes.map { String(Double($0) / 1e9) } ?? "")
@@ -147,27 +145,93 @@ struct PairSettingsView: View {
     }
 
     private var exclusions: some View {
-        Group {
-            Text("Include on both sides").font(.headline)
-            Text("Leave blank for all files, or enter one pattern per line, such as *.wav or /Sessions/**/Mix?.als.")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Picker("Generate", selection: $match) {
+                    ForEach(FilterDraft.Match.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.fixedSize()
+                Spacer()
+                if !job.isDrive {
+                    Picker("Pick from", selection: $pickRight) {
+                        Text(job.leftTitle).tag(false)
+                        Text(job.rightTitle).tag(true)
+                    }.fixedSize()
+                }
+            }
+            filterHeading(.include)
+            filterEditor($filters.include, label: "Include patterns")
+            Text("Leave blank to include all files. Exclusions take priority.")
                 .font(.callout).foregroundStyle(.secondary)
-            TextEditor(text: $include)
-                .font(.system(.body, design: .monospaced)).scrollContentBackground(.hidden)
-                .padding(6).frame(height: 72).background(Color.canvas, in: RoundedRectangle(cornerRadius: 7))
-                .accessibilityLabel("Include patterns")
-            Text("Exclude on both sides").font(.headline)
-            Toggle("Analysis files  ·  *.asd", isOn: $analysisFiles)
-            Toggle("Backup folders  ·  Backup/", isOn: $backups)
             Divider()
-            Text("Additional patterns").font(.headline)
-            Text("One per line. * matches within a name, ? matches one character and ** spans folders. Paths and names starting with / match from the root.")
+            filterHeading(.exclude)
+            HStack(spacing: 18) {
+                Toggle("Analysis files  ·  *.asd", isOn: $filters.analysisFiles)
+                Toggle("Backup folders  ·  Backup/", isOn: $filters.backups)
+            }
+            filterEditor($filters.exclude, label: "Additional exclusion patterns")
+            Text("One pattern per line. / starts at the pair root, * matches within a name, ? matches one character and ** spans folders.")
                 .font(.callout).foregroundStyle(.secondary)
-            TextEditor(text: $patterns)
-                .font(.system(.body, design: .monospaced)).scrollContentBackground(.hidden)
-                .padding(6).frame(height: 82).background(Color.canvas, in: RoundedRectangle(cornerRadius: 7))
-                .accessibilityLabel("Additional exclusion patterns")
-            Text("Exclusions take priority. Files outside these filters won’t be copied or deleted.")
+            Text("Files outside these filters won’t be copied or deleted.")
                 .font(.callout).foregroundStyle(Color.ochre)
+            Divider()
+            HStack {
+                Label("Built-in exclusions", systemImage: "lock").font(.headline)
+                Text("Always on").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("View List…") { showBuiltIns = true }
+                    .accessibilityLabel("View built-in exclusions")
+                    .popover(isPresented: $showBuiltIns) { BuiltInExclusionsView() }
+            }
+        }
+    }
+
+    private func filterHeading(_ target: FilterDraft.Target) -> some View {
+        HStack {
+            Text(target == .include ? "Include on both sides" : "Exclude on both sides").font(.headline)
+            Spacer()
+            if let result = pickerFeedback, result.target == target {
+                Text(result.count == 0 ? "Already listed" : "Added \(result.count)")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Button("Choose…", systemImage: "folder.badge.plus") { choosePatterns(target) }
+                .accessibilityLabel(target == .include ? "Choose items to include" : "Choose items to exclude")
+                .help(match == .type ? "Choose files to match their extensions anywhere" : "Choose files or folders to generate editable patterns")
+        }
+    }
+
+    private func filterEditor(_ text: Binding<String>, label: String) -> some View {
+        TextEditor(text: Binding(get: { text.wrappedValue }, set: { value in
+            pickerFeedback = nil
+            text.wrappedValue = value
+        }))
+            .font(.system(.body, design: .monospaced)).scrollContentBackground(.hidden)
+            .padding(6).frame(height: 72).background(Color.canvas, in: RoundedRectangle(cornerRadius: 7))
+            .accessibilityLabel(label)
+    }
+
+    private func choosePatterns(_ target: FilterDraft.Target) {
+        do {
+            let root = try FilterDraft.root(for: job, right: pickRight)
+            let panel = NSOpenPanel()
+            panel.directoryURL = root
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = match != .type
+            panel.canCreateDirectories = false
+            panel.allowsMultipleSelection = true
+            panel.resolvesAliases = false
+            panel.prompt = target == .include ? "Add to Includes" : "Add to Exclusions"
+            switch match {
+            case .path: panel.message = "Choose files or folders inside \(root.lastPathComponent). Their paths will match on both sides."
+            case .name: panel.message = "Choose files or folders inside \(root.lastPathComponent). Their names will match anywhere on both sides."
+            case .type: panel.message = "Choose files inside \(root.lastPathComponent). Their extensions will match anywhere on both sides."
+            }
+            guard panel.runModal() == .OK else { return }
+            let added = try filters.add(panel.urls, in: root, match: match, to: target)
+            pickerFeedback = (target, added)
+            issue = nil
+        } catch {
+            pickerFeedback = nil
+            issue = error.localizedDescription
         }
     }
 
@@ -265,16 +329,7 @@ struct PairSettingsView: View {
 
     private func save() {
         var settings = draft
-        let included = include.split(whereSeparator: { $0.isNewline })
-            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        settings.inclusions = included.isEmpty ? nil : included
-        settings.exclusions = []
-        if analysisFiles { settings.exclusions.append("*.asd") }
-        if backups { settings.exclusions.append("Backup/") }
-        for line in patterns.split(whereSeparator: { $0.isNewline }) {
-            let rule = line.trimmingCharacters(in: .whitespaces)
-            if !rule.isEmpty && !settings.exclusions.contains(rule) { settings.exclusions.append(rule) }
-        }
+        filters.apply(to: &settings)
         settings.vaultMode = mode
         if mode != .off {
             settings.keepRuns = Int(runs)
@@ -303,5 +358,35 @@ struct PairSettingsView: View {
         }
         do { try model.saveSettings(settings, for: job) }
         catch { issue = error.localizedDescription }
+    }
+}
+
+struct BuiltInExclusionsView: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Built-in exclusions").font(.title3.bold())
+            Text("FylSync skips these names on both sides at any depth, even if they match an include pattern. Existing copies stay in place.")
+            group("macOS and file metadata", BuiltInExclusions.finder.patterns + BuiltInExclusions.metadata.patterns)
+            group("Other sync tools", BuiltInExclusions.syncTools.patterns)
+            Text("Matching ignores case. * matches any text. ␍ is a carriage return in the Finder icon filename.")
+                .foregroundStyle(.secondary)
+            Divider()
+            Label("Unfinished transfers (.fylsync-tmp-*) stop Compare so you can check them before syncing.", systemImage: "exclamationmark.triangle")
+                .foregroundStyle(Color.ochre)
+        }
+        .font(.callout).fixedSize(horizontal: false, vertical: true)
+        .frame(width: 436, alignment: .leading).padding(18)
+    }
+
+    private func group(_ title: String, _ patterns: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title).font(.headline)
+            LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 5) {
+                ForEach(patterns.sorted(), id: \.self) { pattern in
+                    Text(verbatim: pattern.replacingOccurrences(of: "\r", with: "␍"))
+                        .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                }
+            }
+        }
     }
 }

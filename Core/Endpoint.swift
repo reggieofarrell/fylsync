@@ -11,18 +11,55 @@ func hexDigest<S: Sequence>(_ digest: S) -> String where S.Element == UInt8 {
     let digits = Array("0123456789abcdef".utf8)
     return String(decoding: digest.flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }, as: UTF8.self)
 }
-func ignoreName(_ name: String) -> Bool {
-    let n = name.lowercased()
-    return [".ds_store", ".localized", "_gsdata_", ".spotlight-v100", ".trashes", ".fseventsd", "icon\r"].contains(n) ||
-        n.hasPrefix("._") || n.hasPrefix(".fylsync-tmp-") ||
-        [".ffs_db", ".ffs_lock", ".ffs_tmp"].contains(where: n.hasSuffix)
+// The UI lists the same single-name rules that both scanners check before descending.
+// Only leading or trailing stars are needed here, independent of user glob settings.
+enum BuiltInExclusions {
+    struct Rules {
+        let patterns: [String]
+        private let exact: Set<String>
+        private let prefixes, suffixes: [String]
+
+        init(_ patterns: [String]) {
+            self.patterns = patterns
+            let names = patterns.map { $0.lowercased() }
+            exact = Set(names.filter { !$0.contains("*") })
+            prefixes = names.filter { $0.hasSuffix("*") }.map { String($0.dropLast()) }
+            suffixes = names.filter { $0.hasPrefix("*") }.map { String($0.dropFirst()) }
+        }
+
+        func matches(_ lowercased: String) -> Bool {
+            exact.contains(lowercased) || prefixes.contains(where: lowercased.hasPrefix)
+                || suffixes.contains(where: lowercased.hasSuffix)
+        }
+    }
+
+    static let finder = Rules([".DS_Store", ".localized", ".Spotlight-V100", ".Trashes", ".fseventsd", "Icon\r", "._*"])
+    static let metadata = Rules([".DocumentRevisions-V100*", ".TemporaryItems", ".Trash", ".VolumeIcon.icns",
+                                 ".com.apple.timemachine.*", ".AppleDouble", ".AppleDB", ".AppleDesktop"])
+    static let syncTools = Rules(["_gsdata_", "*.ffs_db", "*.ffs_lock", "*.ffs_tmp"])
+
+    static func containsMetadata(_ path: String) -> Bool {
+        guard path.hasPrefix(".") || path.contains("/.") else { return false }
+        return path.split(separator: "/").contains { metadata.matches($0.lowercased()) }
+    }
+
+    // Versions through 0.9.1 could store metadata in otherwise valid recovery runs.
+    static func excludes(_ name: String, archived: Bool = false) -> Bool {
+        let n = name.lowercased()
+        return n.hasPrefix(".fylsync-tmp-") || finder.matches(n) || syncTools.matches(n)
+            || (!archived && metadata.matches(n))
+    }
 }
-func validatePath(_ path: String) throws {
+
+func ignoreName(_ name: String) -> Bool {
+    BuiltInExclusions.excludes(name)
+}
+func validatePath(_ path: String, archived: Bool = false) throws {
     guard path.utf8.count <= 3000 else { throw FylSyncError("Path is too long. Choose a more specific project folder.") }
     for s in path.split(separator: "/", omittingEmptySubsequences: false) {
         guard !s.isEmpty, s != ".", s != "..", s.utf8.count <= 255, !s.utf8.contains(47), !s.utf8.contains(58),
               !s.utf8.contains(92), !s.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
-              !ignoreName(String(s)) else { throw FylSyncError("Unsupported or unsafe path: \(path.debugDescription)") }
+              !BuiltInExclusions.excludes(String(s), archived: archived) else { throw FylSyncError("Unsupported or unsafe path: \(path.debugDescription)") }
     }
 }
 struct Stamp: Codable, Equatable {
@@ -126,6 +163,36 @@ struct VaultLocation: Codable, Equatable {
     let identity: String
 }
 
+// A backslash quotes filter symbols in literal filenames. It cannot occur in a synced path.
+enum FilterSyntax {
+    private static let symbols = "*?[]"
+
+    static func literal(_ name: String) -> String {
+        var result = ""
+        for c in name {
+            if symbols.contains(c) { result.append("\\") }
+            result.append(c)
+        }
+        return result
+    }
+
+    static func validComponent(_ part: Substring) -> Bool {
+        if part == "**" { return true }
+        guard !part.isEmpty, part != ".", part != ".." else { return false }
+        var chars = part.makeIterator()
+        var star = false
+        while let c = chars.next() {
+            if c == "\\" {
+                guard let quoted = chars.next(), symbols.contains(quoted) else { return false }
+            } else if c == "[" || c == "]" || (star && c == "*") {
+                return false
+            }
+            star = c == "*"
+        }
+        return true
+    }
+}
+
 struct SyncSettings: Codable, Equatable {
     var mode: SyncMode = .twoWay
     var reverse = false
@@ -168,9 +235,8 @@ struct SyncSettings: Codable, Equatable {
             if rule.hasSuffix("/") { rule.removeLast() }
             let parts = rule.split(separator: "/", omittingEmptySubsequences: false)
             guard rule.utf8.count <= 512, parts.count <= 64,
-                  !rule.contains("\\"), !rule.contains("["), !rule.contains("]"),
                   rule.rangeOfCharacter(from: .controlCharacters) == nil,
-                  parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && (!$0.contains("**") || $0 == "**") }) else {
+                  parts.allSatisfy(FilterSyntax.validComponent) else {
                 throw FylSyncError("Invalid filter “\(rule)”. Use * or ? within names, ** between folders and / for paths.")
             }
         }

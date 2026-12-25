@@ -249,6 +249,28 @@ import Foundation
         try put(b,"Project/Backup/remote-only.als",Data([10]))
         try sync(preview(b))
         try check(try preview(filtered).changes.isEmpty,"Drive exclusions")
+        let skipped = [".DocumentRevisions-V100-bad-1", ".TemporaryItems", ".TRASH", ".VolumeIcon.icns",
+                       ".com.apple.TimeMachine.supported", ".AppleDouble", ".AppleDB", ".AppleDesktop"]
+        for (i, name) in skipped.enumerated() {
+            let id = "metadata\(i)"
+            let folder = name != ".VolumeIcon.icns"
+            fake.items[id] = .init(id: id, parent: "shared", title: name, bytes: folder ? nil : Data([9]))
+            if folder {
+                // Even malformed descendants must never be visited.
+                fake.items[id + "child"] = .init(id: id + "child", parent: id, title: "invalid/name", bytes: Data([9]))
+            }
+            try put(filtered, "Project/\(name)/ignored", Data([3]))
+        }
+        let beforeMetadata = fake.mediaRequests
+        try check(try preview(filtered).changes.isEmpty && fake.mediaRequests == beforeMetadata, "no transfers of built-in metadata")
+        fake.items["near"] = .init(id: "near", parent: "shared", title: ".Trash-notes", bytes: Data([4]))
+        let nearby = try preview(filtered)
+        try check(nearby.changes.map(\.path) == [".Trash-notes"], "similar Drive filename still visible")
+        try sync(nearby)
+        try check(try read(filtered,".Trash-notes") == Data([4]) && preview(filtered).changes.isEmpty, "regular Drive file synchronized")
+        for i in skipped.indices {
+            try check(fake.items["metadata\(i)"]?.trashed == false, "ignored Drive item untouched")
+        }
         print("PASS – metadata moves in both directions without media transfer, compound selection, Drive filters")
         print("Drive round trip passed — two client histories, nested files, empty files, conflicts, revocation, omitted items, verified renames, Trash, stale previews, HTTP 412 and lost response recovery")
     }

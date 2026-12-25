@@ -1,4 +1,4 @@
-# FylSync • Mac preview 0.9.1
+# FylSync • Mac preview 0.9.2
 
 [Download for Mac](https://github.com/reggieofarrell/fylsync/releases/latest) · [Website](https://reggieofarrell.github.io/fylsync/) · [Privacy policy](https://reggieofarrell.github.io/fylsync/privacy.html) · [Terms of use](https://reggieofarrell.github.io/fylsync/terms.html)
 
@@ -74,7 +74,17 @@ Collect any linked media and check application, plug-in and library compatibilit
 
 **Update and Mirror can replace a newer destination file.** Both use content differences. For collaboration, keep Two-way unless you deliberately want one side to prevail.
 
-Under **Filters**, leave **Include on both sides** blank to consider all files, or list patterns such as `*.wav` and `/Sessions/**/Mix?.als` on separate lines. A file needs to match one include pattern and none of the exclusions. A folder pattern includes its descendants. Use up to 200 patterns in total. Files outside the filters keep their previous sync history. Review the comparison when widening a filter, since edits and deletions can become visible again.
+In **Sync settings → Filters**, click **Choose…** beside either list. Select one or more files or folders in the pair. For Google Drive pairs, pick from this Mac. For two local folders, **Pick from** switches between them. **Generate** controls how the selection matches on both sides.
+
+- **Selected paths** matches a specific path such as `/Audio/Take 1.wav` or `/Audio/Drums/` relative to each folder.
+- **Names anywhere** matches `Take 1.wav` or `Drums/` at any depth.
+- **File extensions** turns a file such as `Take 1.wav` into `*.wav`.
+
+Review or edit the added lines before choosing **Save Settings**. The picker escapes literal `*`, `?`, `[` and `]` with a backslash so names like `Mix [01].als` match literally.
+
+Leave **Include on both sides** blank to consider all files, or list patterns such as `*.wav` and `/Sessions/**/Mix?.als` on separate lines. A file needs to match one include pattern and none of the exclusions. A folder pattern includes its descendants. Use up to 200 patterns in total. Files outside the filters keep their previous sync history. Review the comparison when widening a filter, since edits and deletions can become visible again.
+
+Open **Built-in exclusions → View List** to see the names FylSync always skips on both sides. These rules cover system metadata and other sync tools’ working files. They apply at every folder level, take priority over includes and don’t count toward the 200-pattern limit. Existing copies stay in place. If a saved version now falls under a built-in exclusion, use **Show in Finder** in Version Vault to retrieve it. Unfinished FylSync transfers stop Compare for review.
 
 Under **Exclude on both sides**, turn on the optional presets for `*.asd` and `Backup/`. A local backup folder excluded on one Mac will not reach the other through this pair. Set matching exclusions on both Macs. Add one pattern per line. Matching ignores case. A single name matches anywhere. A trailing slash limits a rule to folders. Paths containing multiple components and patterns beginning with a slash start at the pair root. Use `*` within a name, `?` for one character and `**` for zero or more folder levels. For example, `/Bounces/` skips the top-level Bounces folder and `Samples/**/*.tmp` skips temporary files throughout Samples. Files already on either side stay in place. Removing a rule makes those files visible again, with any earlier shared history still in effect.
 
@@ -153,7 +163,7 @@ One run is not an atomic transaction across all files. There is no automatic bat
 
 ## Source and tests
 
-Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.1`. The update checker requires a stable release with a matching versioned DMG.
+Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.2`. The update checker requires a stable release with a matching versioned DMG.
 
 Run `FYLSYNC_TEST_KEYCHAIN=1 Tests/drive-roundtrip.sh` to also exercise migration and removal with disposable credentials in a randomly named Keychain service. Regular tests skip this step.
 

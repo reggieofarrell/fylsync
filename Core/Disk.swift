@@ -492,6 +492,9 @@ extension Disk {
     // Look up only the requested directory. Preserve the case-collision rules
     // even on case-sensitive volumes, without hashing an entire working tree.
     func restoreDestination(for path: String) throws -> String {
+        guard !BuiltInExclusions.containsMetadata(path) else {
+            throw FylSyncError("A built-in exclusion protects this location. Use Show in Finder to retrieve the saved copy.")
+        }
         try validatePath(path)
         try checkRoot()
         var directory = root

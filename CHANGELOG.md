@@ -2,6 +2,11 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.9.2 — 2026-12-25 (build 17)
+
+- Skip eight more macOS metadata patterns on both sides of every pair. View all built-in exclusions in Sync settings → Filters. Previously synced copies stay in place and older vault records remain available.
+- Choose files and folders in Sync settings → Filters to generate editable include and exclude patterns by path, name or extension. The picker escapes special characters in filenames.
+
 ## 0.9.1 — 2026-12-25 (build 16)
 
 - Set a default conflict action for each folder pair. Compare still flags every conflict, and missing copies default to restoring the surviving file.

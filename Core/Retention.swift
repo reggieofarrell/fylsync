@@ -101,7 +101,7 @@ enum Retention {
         var files = [String: Stamp]()
         var folders = Set<String>()
         func expect(_ side: String, _ path: String, _ stamp: Stamp) throws {
-            try validatePath(path)
+            try validatePath(path, archived: true)
             guard side == "Local" || side == "Remote", stamp.size >= 0,
                   stamp.digest.utf8.count == 64, stamp.digest.utf8.allSatisfy({
                       (48...57).contains($0) || (97...102).contains($0)
