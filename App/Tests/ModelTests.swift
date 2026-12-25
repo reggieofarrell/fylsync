@@ -154,7 +154,7 @@ struct ModelTests {
         let unfiltered = try await preview(model)
         try check(unfiltered.changes.count == 5, "presets are opt-in")
         model.sheet = .settings
-        var settings = SyncSettings()
+        var settings = SyncSettings(vaultMode: .full)
         settings.exclusions = ["*.asd", "Backup/", "/Temp/**"]
         settings.keepRuns = 1
         try model.saveSettings(settings, for: job)
@@ -242,6 +242,49 @@ struct ModelTests {
         try check(stats.rateLabel.hasSuffix("/s") && stats.remainingLabel == "1m 28s", "live speed and ETA formatting")
         let unknown = TransferStats(bytesPerSecond: .infinity, remainingSeconds: .nan)
         try check(unknown.remainingLabel == "Estimating…" && unknown.rateLabel == "—", "unknown statistics are safe")
+    }
+
+    static func testVaultControls(_ root: URL) async throws {
+        let a = root.appendingPathComponent("Source"), b = root.appendingPathComponent("Destination")
+        let archive = root.appendingPathComponent("Archive")
+        for dir in [a,b,archive] { try files.createDirectory(at: dir, withIntermediateDirectories: false) }
+        let job = Job(name: "Vault", local: a.path, remote: b.path, isDrive: false)
+        let model = FylSyncModel(demo: false)
+        model.addOrRename(job)
+        var settings = SyncSettings(vaultMode: .off)
+        settings.vaultLocation = try SyncService.location(archive)
+        model.sheet = .settings
+        try model.saveSettings(settings, for: job)
+        try check(FylSyncModel(demo: false).job?.settings == settings, "off and custom folder persisted")
+        let source = a.appendingPathComponent("test")
+        try Data("alpha".utf8).write(to: source)
+        _ = try await preview(model)
+        try await commit(model)
+        try check(model.completed?.vault == nil && model.completed?.warning == nil, "no stale folder for off")
+        settings.vaultMode = .protect
+        settings.keepDays = 7
+        settings.maxVaultBytes = 1_000_000
+        model.sheet = .settings
+        try model.saveSettings(settings, for: model.job!)
+        try Data("beta".utf8).write(to: source)
+        _ = try await preview(model)
+        model.sheet = .confirm
+        model.apply(ReviewConsent(reviewedReplacements: true))
+        try check(!model.busy && model.sheet == .confirm, "age and size limits require consent")
+        model.apply(ReviewConsent(reviewedReplacements: true, reviewedRetention: true))
+        try await settle(model)
+        try check(model.completed?.vault != nil && model.completed?.warning == nil, "replacement saved")
+        model.openVault()
+        try await settle(model, sheet: .vault)
+        try check(model.vault.bytes == 5 && model.vault.items.count == 1 && !model.vault.incomplete, "usage for prior copy")
+        model.clearVault(job, runs: model.vault.runs)
+        model.clearVault(model.job!, runs: ["wrong"])
+        try check(!model.busy, "ignore stale clear request")
+        model.clearVault(model.job!, runs: model.vault.runs)
+        try await settle(model, sheet: .vault)
+        try check(model.vaultError == nil && model.vault.items.isEmpty && model.vault.allocated == 0, "clear refreshes catalog")
+        model.sheet = nil
+        model.remove()
     }
 
     static func main() async throws {
@@ -412,6 +455,7 @@ struct ModelTests {
                   "removal preserves originals and recovery")
         try await testDriveUI(second, library: library)
         try await testSelectionAndSettings(parent)
+        try await testVaultControls(parent)
         try await testFileUse(parent)
         try put(library,"invalid JSON")
         let broken = FylSyncModel(demo: false)

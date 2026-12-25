@@ -27,7 +27,7 @@ import Darwin
             let base = root.appendingPathComponent(UUID().uuidString)
             let l = base.appendingPathComponent("left"), r = base.appendingPathComponent("right")
             for dir in [l,r] { try fm.createDirectory(at:dir, withIntermediateDirectories:true) }
-            return Job(name:"Temporary",local:l.path,remote:r.path,isDrive:false)
+            return Job(name:"Temporary",local:l.path,remote:r.path,isDrive:false,settings:SyncSettings(vaultMode:.full))
         }
         func url(_ dir:String, _ name:String) -> URL { URL(fileURLWithPath:dir).appendingPathComponent(name) }
         func put(_ dir:String,_ name:String,_ text:String) throws {

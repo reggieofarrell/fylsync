@@ -6,17 +6,17 @@ import Darwin
 func foldName(_ s: String) -> String {
     s.precomposedStringWithCanonicalMapping.folding(options: [.caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
 }
-private func overlaps(_ a: String, _ b: String) -> Bool {
+func overlaps(_ a: String, _ b: String) -> Bool {
     let x = foldName(a), y = foldName(b)
     return x == y || x.utf8.starts(with: (y + "/").utf8) || y.utf8.starts(with: (x + "/").utf8)
 }
 private let fm = FileManager.default
-func makePrivate(_ url: URL) throws {
+func makePrivate(_ url: URL, within boundary: String? = nil) throws {
     var pending = [String]()
     var location = url
     var st = stat()
     while lstat(location.path, &st) != 0 {
-        guard errno == ENOENT, location.path != "/" else { throw posixFailure("Cannot access",location.path) }
+        guard errno == ENOENT, location.path != "/", location.path != boundary else { throw posixFailure("Cannot access",location.path) }
         pending.append(location.lastPathComponent)
         location.deleteLastPathComponent()
     }
@@ -147,6 +147,7 @@ private struct Log: Codable {
     // Only needed when a stopped run completed out of order. On a crash
     // the preflight intent still protects every possibly affected path.
     var confirmedIndices: [Int]? = nil
+    var protectedOnly: Bool? = nil
 }
 private struct Snapshots {
     let base: Baseline?
@@ -161,7 +162,37 @@ enum SyncService {
         return fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FylSync", isDirectory: true)
         #endif
     }
-    static func vault(for job: Job) -> URL { home.appendingPathComponent("Recovery/\(job.id.uuidString)", isDirectory: true) }
+    static func vault(for job: Job) -> URL {
+        let root = job.settings.vaultLocation.map {
+            URL(fileURLWithPath: $0.path, isDirectory: true).appendingPathComponent("FylSync Vault", isDirectory: true)
+        } ?? home.appendingPathComponent("Recovery", isDirectory: true)
+        return root.appendingPathComponent(job.id.uuidString, isDirectory: true)
+    }
+
+    static func location(_ url: URL) throws -> VaultLocation {
+        guard url.isFileURL else { throw FylSyncError("Choose a local folder.") }
+        let disk = try Disk(url.path, cancelled: { false })
+        return VaultLocation(path: disk.path, identity: disk.identity)
+    }
+
+    static func checkSeparation(_ jobs: [Job]) throws {
+        let roots = jobs.flatMap { $0.isDrive ? [$0.local] : [$0.local, $0.remote] }
+        for location in jobs.compactMap({ $0.settings.vaultLocation }) {
+            guard !overlaps(location.path, home.resolvingSymlinksInPath().path),
+                  !roots.contains(where: { overlaps(location.path, URL(fileURLWithPath: $0).standardizedFileURL.resolvingSymlinksInPath().path) }) else {
+                throw FylSyncError("Choose a dedicated vault folder separate from every synced folder and FylSync’s app data.")
+            }
+        }
+    }
+
+    static func checkLocation(_ job: Job) throws {
+        try job.settings.validate()
+        guard let saved = job.settings.vaultLocation else { return }
+        try checkSeparation([job])
+        guard (try? location(URL(fileURLWithPath: saved.path))) == saved else {
+            throw FylSyncError("The selected vault folder is missing or has changed. Reconnect the original disk or choose another location in Sync Settings.")
+        }
+    }
     static func compare(_ job: Job, progress: @escaping Report, cancelled: @escaping Cancelled) throws -> Plan {
         try exclusive(home) {
             let (local, remote) = try openPair(job, cancelled)
@@ -176,6 +207,7 @@ enum SyncService {
         }
     }
     private static func openPair(_ j: Job, _ cancelled: @escaping Cancelled) throws -> (Endpoint,Endpoint) {
+        try checkLocation(j)
         let a = try Disk(j.local, cancelled: cancelled)
         let appRoot = home.resolvingSymlinksInPath().path
         guard !overlaps(a.path, appRoot) else { throw FylSyncError("Choose a folder separate from FylSync’s data.") }
@@ -410,9 +442,26 @@ struct Session {
             drive?.onBlock = nil
             for d in disks { d.onChunk = nil }
         }
-        let store = storage.appendingPathComponent("Recovery/\(job.id.uuidString)", isDirectory: true)
+        try SyncService.checkLocation(job)
+        let store = job.settings.vaultLocation == nil
+            ? storage.appendingPathComponent("Recovery/\(job.id.uuidString)", isDirectory: true)
+            : SyncService.vault(for: job)
+        let mode = job.settings.historyMode
+        let protected = Set(steps.compactMap { step in
+            step.prior == nil ? nil : step.side.rawValue + "/" + step.path
+        })
+        let retain = mode == .full || (mode == .protect && !protected.isEmpty)
+        let temporary = originals.compactMap { side, path, stamp -> (String, Stamp)? in
+            let key = side.rawValue + "/" + path
+            return mode == .full || (mode == .protect && protected.contains(key)) ? nil : (key, stamp)
+        }
         let run = store.appendingPathComponent("\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(12))", isDirectory: true)
-        try makePrivate(run)
+        let boundary = job.settings.vaultLocation?.path
+        if boundary != nil { try makePrivate(store.deletingLastPathComponent(), within: boundary) }
+        try makePrivate(store, within: boundary)
+        try SyncService.checkLocation(job)
+        guard mkdir(run.path, 0o700) == 0 else { throw posixFailure("Cannot create recovery folder", run.path) }
+        let stagedRun = try TemporaryCopies(run: run)
         let journal = run.appendingPathComponent("Review.json")
         var log = Log(start: Date(), steps: steps, priorRevision: snap.base?.revision, phase: "Preparing recovery copies", finished: 0)
         try persist(encode(log), journal)
@@ -420,7 +469,14 @@ struct Session {
         func copyPath(_ side: Target.Side, _ path: String) -> URL { run.appendingPathComponent(side.rawValue, isDirectory: true).appendingPathComponent(path) }
         func origin(_ side: Target.Side) -> Endpoint { side == .local ? a : b }
         let cache = storage.appendingPathComponent("Transfers/\(job.id.uuidString)", isDirectory: true)
-        if job.isDrive { try makePrivate(cache) }
+        // Google publishes a verified .part with an atomic rename. Keep downloads
+        // on the staging volume, but leave upload session credentials on this Mac.
+        let downloads = job.settings.vaultLocation == nil ? cache :
+            store.deletingLastPathComponent().appendingPathComponent("Downloads/" + job.id.uuidString, isDirectory: true)
+        if job.isDrive {
+            try makePrivate(cache)
+            if originals.contains(where: { $0.0 == .remote }) { try makePrivate(downloads, within: boundary) }
+        }
         do {
             // Capture every original (both sides of conflicts) before the first write.
             var cursor = 0
@@ -436,19 +492,21 @@ struct Session {
                 }, perform: { i, worker, lane in
                     let (side, path, stamp) = originals[i]
                     let url = copyPath(side, path)
-                    try makePrivate(url.deletingLastPathComponent())
+                    try makePrivate(url.deletingLastPathComponent(), within: run.path)
                     if side == .remote, let worker {
                         meter.begin(path, "Downloading", stamp.size, lane: lane)
                         worker.onBlock = { meter.block($0, $1, lane: lane) }
                         defer { worker.onBlock = nil }
-                        try worker.capture(path, expected: stamp, stage: url, cache: cache)
+                        try worker.capture(path, expected: stamp, stage: url, cache: downloads)
                         meter.end(lane: lane)
                     } else {
-                        try origin(side).capture(path, expected: stamp, stage: url, cache: cache)
+                        try origin(side).capture(path, expected: stamp, stage: url, cache: side == .remote ? downloads : cache)
                     }
                 }, confirmed: { _ in captured += 1 })
                 cursor = end
             }
+            try SyncService.checkLocation(job)
+            try stagedRun.remember(temporary)
             if !steps.isEmpty {
                 // The network read phase may have been long. Revalidate before mutation.
                 let current = try inspect().plan
@@ -634,15 +692,28 @@ struct Session {
                                     remoteTokens: job.isDrive ? tokens : nil,
                                     uncertain: uncertain.isEmpty ? nil : uncertain.sorted())
             let state = SignedState(body: newState, checksum: try sha256(encode(newState)))
+            try SyncService.checkLocation(job)
+            if mode == .protect { log.protectedOnly = true }
             log.phase = "Verified"
             try persist(encode(log),journal)
             try persist(encode(state), stateURL)
             // A stale record with next == revision is harmless if cleanup fails.
             _ = unlink(pendingURL.path)
             var warning: String?
-            if !steps.isEmpty && storage == SyncService.home {
-                do { try Retention.finish(run:run, job:job, keep:job.settings.keepRuns) }
-                catch { warning = "Sync verified. Version cleanup was incomplete. " + error.localizedDescription }
+            do {
+                let saveRun = retain && !steps.isEmpty
+                if !temporary.isEmpty || !saveRun {
+                    try stagedRun.discard(removeRun: !saveRun, journal: encode(log), finished: log.finished)
+                }
+                if storage == SyncService.home && mode != .off {
+                    if saveRun {
+                        try Retention.finish(run: run, job: job, keep: job.settings.keepRuns)
+                    } else if job.settings.hasLimits {
+                        try Retention.enforce(job)
+                    }
+                }
+            } catch {
+                warning = "Sync verified. Version cleanup was incomplete. Check " + store.path + ". " + error.localizedDescription
             }
             meter.finished(warning:warning)
             progress("Verified reviewed changes",1,1)

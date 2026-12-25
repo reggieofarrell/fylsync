@@ -14,7 +14,7 @@ trap 'rm -rf "$tmp"' EXIT
 kit="$tmp/kit"
 src="$tmp/FylSync"
 mkdir "$kit" "$src"
-rsync -a --exclude='.*' --exclude='*.[jJ][sS][oO][nN]' --exclude='*.p12' --exclude='*.keychain-db' --exclude='Drive-roundtrip-*' --exclude='DriveTestRunner' --exclude='__pycache__' App Core Drive Engine Tests Scripts Resources docs COPYING NOTICE.md README.md CHANGELOG.md "$src/"
+rsync -a --include='docs/.nojekyll' --exclude='.*' --exclude='*.[jJ][sS][oO][nN]' --exclude='*.p12' --exclude='*.keychain-db' --exclude='Drive-roundtrip-*' --exclude='DriveTestRunner' --exclude='__pycache__' App Core Drive Engine Tests Scripts Resources docs COPYING NOTICE.md README.md CHANGELOG.md "$src/"
 ( cd "$tmp" && COPYFILE_DISABLE=1 zip -q -r "$kit/FylSync-Source.zip" FylSync )
 ditto --norsrc "$out/FylSync.app" "$kit/FylSync.app"
 cp README.md "$kit/Read me.md"

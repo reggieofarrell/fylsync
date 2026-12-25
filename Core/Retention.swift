@@ -15,6 +15,7 @@ enum Retention {
             let sourcePath: String?
             let source: Stamp?
         }
+        let protectedOnly: Bool?
         let phase: String
         let finished: Int
         let steps: [Step]
@@ -120,7 +121,7 @@ enum Retention {
             if let prior = step.prior { try expect(step.side, step.path, prior) }
             if let source = step.source {
                 guard let from = step.sourceSide, let path = step.sourcePath else { throw unsafe }
-                try expect(from, path, source)
+                if log.protectedOnly != true { try expect(from, path, source) }
             } else if step.prior == nil || step.sourceSide != nil || step.sourcePath != nil { throw unsafe }
         }
         let checkpoint = log.finished / 100 * 100
@@ -158,6 +159,7 @@ enum Retention {
                             if n < 0 && errno == EINTR { continue }
                             guard n > 0 else { throw unsafe }
                             buffer.withUnsafeBytes { hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0[..<n])) }
+                            if cancelled() { throw CancellationError() }
                             remaining -= Int64(n)
                         }
                         guard hexDigest(hash.finalize()) == expected.digest else { throw unsafe }
@@ -186,8 +188,9 @@ enum Retention {
     // makes legacy, interrupted or unrecognised directories eligible.
     static func finish(run: URL, job: Job, keep: Int?) throws {
         guard keep.map({ (1...1000).contains($0) }) ?? true else {
-            throw FylSyncError("Keep between 1 and 1,000 verified versions, or choose unlimited.")
+            throw FylSyncError("Keep between 1 and 1,000 verified runs, or choose unlimited.")
         }
+        try SyncService.checkLocation(job)
         let vault = SyncService.vault(for: job)
         let name = run.lastPathComponent
         guard run.isFileURL, runName(name), run.deletingLastPathComponent().path == vault.path else { throw unsafe }
@@ -208,21 +211,74 @@ enum Retention {
             try file.writeAll(encode(box))
             guard fsync(records.raw) == 0 else { throw posixFailure("Cannot flush retention receipt for", name) }
         }
-        guard let keep else { return }
-        var candidates = [Receipt]()
-        for other in try readNames(store, vault.path) where runName(other) && other != name {
-            guard let saved = try? record(other, in: records, job: job),
-                  let past = try? child(store, other, directory: true),
-                  try identity(past.info()) != identity(live.info()),
-                  (try? inventory(past, verifyBytes: false)) == saved.inventory else { continue }
-            candidates.append(saved)
+        if keep != nil || job.settings.keepDays != nil || job.settings.maxVaultBytes != nil {
+            var policy = job
+            policy.settings.keepRuns = keep
+            try enforce(policy, newest: name)
         }
-        candidates.sort { ($0.created, $0.name) > ($1.created, $1.name) }
-        for older in candidates.dropFirst(keep - 1) {
+    }
+
+    // Budgets count logical file contents. APFS clones can share physical blocks.
+    // Expire whole verified runs, oldest first, so a multi-file recovery stays coherent.
+    static func enforce(_ job: Job, newest: String? = nil, now: Date = Date(),
+                        clearing: Set<String>? = nil, cancelled: Cancelled = { false }) throws {
+        try SyncService.checkLocation(job)
+        guard clearing != nil || job.settings.hasLimits else { return }
+        let url = SyncService.vault(for: job)
+        let recordsURL = SyncService.home.appendingPathComponent("Retention/\(job.id.uuidString)", isDirectory: true)
+        var info = stat()
+        if lstat(recordsURL.path, &info) != 0 && errno == ENOENT && clearing == nil { return }
+        let store = try pin(url)
+        let records = try pin(recordsURL)
+        var candidates = [(receipt: Receipt, bytes: Int64)]()
+        for name in try readNames(store, url.path) where runName(name) {
+            if cancelled() { throw CancellationError() }
+            if let clearing, !clearing.contains(name) { continue }
+            var bytes: Int64 = 0
+            guard let saved = try? record(name, in: records, job: job),
+                  let past = try? child(store, name, directory: true),
+                  (try? inventory(past, verifyBytes: false, cancelled: cancelled, observe: { _, stamp, _ in
+                      bytes += stamp.size
+                  })) == saved.inventory else { continue }
+            candidates.append((saved,bytes))
+        }
+        if cancelled() { throw CancellationError() }
+        if let clearing, Set(candidates.map { $0.receipt.name }) != clearing {
+            throw FylSyncError("The vault changed. Refresh it before clearing.")
+        }
+        candidates.sort {
+            if $0.receipt.name == $1.receipt.name { return false }
+            if $0.receipt.name == newest { return true }
+            if $1.receipt.name == newest { return false }
+            return ($0.receipt.created, $0.receipt.name) > ($1.receipt.created, $1.receipt.name)
+        }
+        let cutoff = job.settings.keepDays.map { now.timeIntervalSince1970 - Double($0) * 86400 }
+        var remaining = job.settings.maxVaultBytes ?? Int64.max
+        var expired = false
+        var skipped = false
+        for (index, candidate) in candidates.enumerated() {
+            let older = candidate.receipt
+            if let cutoff, Double(older.created) / 1_000_000 < cutoff { expired = true }
+            if clearing != nil || index >= (job.settings.keepRuns ?? Int.max) || candidate.bytes > remaining { expired = true }
+            if !expired { remaining -= candidate.bytes; continue }
+            if cancelled() { throw CancellationError() }
             guard let past = try? child(store, older.name, directory: true),
-                  (try? inventory(past, verifyBytes: true)) == older.inventory else { continue }
-            try expire(older, from: store, through: records, recordsURL: recordsURL)
+                  (try? inventory(past, verifyBytes: true, cancelled: cancelled)) == older.inventory else {
+                if cancelled() { throw CancellationError() }
+                skipped = true
+                continue
+            }
+            try SyncService.checkLocation(job)
+            // Isolation must be on the same volume as the files, even when
+            // the receipts live on the Mac and the vault is on another disk.
+            let external = job.settings.vaultLocation != nil
+            try expire(older, from: store, through: external ? store : records,
+                       recordsURL: external ? url : recordsURL)
+            if (try? record(older.name, in: records, job: job))?.inventory == older.inventory {
+                _ = unlinkat(records.raw, older.name + ".json", 0)
+            }
         }
+        if skipped { throw unsafe }
     }
 
     // Atomically isolate the candidate first. A final inventory of the moved
@@ -240,7 +296,7 @@ enum Retention {
                   try identity(pin(recordsURL).info()) == identity(records.info()) else { throw unsafe }
             #if FYLSYNC_TESTS
             // Tests never send anything to the user's Trash.
-            let testTrash = SyncService.home.appendingPathComponent("SimulatedTrash", isDirectory: true)
+            let testTrash = (try vault.info().st_dev == pin(SyncService.home).info().st_dev ? SyncService.home : recordsURL.deletingLastPathComponent()).appendingPathComponent("SimulatedTrash", isDirectory: true)
             try makePrivate(testTrash)
             let target = try pin(testTrash)
             guard renameatx_np(records.raw, isolated, target.raw, isolated, UInt32(RENAME_EXCL)) == 0 else {
@@ -278,6 +334,7 @@ extension Retention {
     }
 
     static func catalog(_ job: Job, progress: Report, cancelled: Cancelled) throws -> VaultCatalog {
+        try SyncService.checkLocation(job)
         let url = SyncService.vault(for: job)
         var st = stat()
         if lstat(url.path, &st) != 0 && errno == ENOENT { return VaultCatalog() }
@@ -285,14 +342,30 @@ extension Retention {
         let names = try readNames(root, url.path).filter(runName).sorted(by: >)
         let recordURL = SyncService.home.appendingPathComponent("Retention/\(job.id.uuidString)")
         var result = VaultCatalog()
-        if lstat(recordURL.path, &st) != 0 && errno == ENOENT { return result }
+        func measure(_ folder: Descriptor, depth: Int = 0) throws {
+            guard depth <= 132 else { result.incomplete = true; return }
+            for name in try readNames(folder, "Version Vault") {
+                if cancelled() { throw CancellationError() }
+                var entry = stat()
+                guard fstatat(folder.raw, name, &entry, AT_SYMLINK_NOFOLLOW) == 0,
+                      try entry.st_dev == folder.info().st_dev else { result.incomplete = true; continue }
+                if entry.st_mode & S_IFMT == S_IFDIR {
+                    if let directory = try? child(folder, name, directory: true) { try measure(directory, depth: depth + 1) }
+                    else { result.incomplete = true }
+                } else if entry.st_mode & S_IFMT == S_IFREG {
+                    result.allocated += Int64(entry.st_blocks) * 512
+                }
+            }
+        }
+        try measure(root)
+        if lstat(recordURL.path, &st) != 0 && errno == ENOENT { result.unavailable = names.count; return result }
         let records = try pin(recordURL)
         for (index, name) in names.enumerated() {
             if cancelled() { throw CancellationError() }
             progress("Checking recovery folders", index, names.count)
             // Saving an identical comparison also writes an empty journal.
             // Uncommitted and pre-receipt runs remain accessible in Finder.
-            if fstatat(records.raw, name + ".json", &st, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT { continue }
+            if fstatat(records.raw, name + ".json", &st, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT { result.unavailable += 1; continue }
             do {
                 result.items += try versions(job, run: name, root: root, records: records, cancelled: cancelled)
             } catch is CancellationError { throw CancellationError() }
@@ -307,6 +380,7 @@ extension Retention {
     }
 
     static func verifiedSource(_ item: VaultVersion, job: Job, cancelled: Cancelled) throws -> URL {
+        try SyncService.checkLocation(job)
         guard job.id == item.jobID, runName(item.run) else { throw FylSyncError("Wrong recovery folder for this pair.") }
         let url = SyncService.vault(for: job)
         do {

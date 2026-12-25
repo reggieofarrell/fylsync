@@ -2,6 +2,14 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.7.1 — 2026-12-24 (build 11)
+
+- Choose **Off**, **Protect destructive changes** or **Full history** for each folder pair. New pairs protect replaced and deleted files. Existing pairs retain full history and their previous limits.
+- Release temporary copies after verification while preserving interrupted runs and resumable transfers.
+- Show vault usage and set optional limits by verified run count, age and storage. Clear verified copies to Trash without changing either working folder.
+- Choose a separate vault location, including an external disk. FylSync checks the folder identity before syncing and leaves previous locations intact.
+- Added migration, cleanup, restore, external disk, large transfer and controller tests.
+
 ## 0.7.0 — 2026-12-24 (build 10)
 
 - Added **Sign in with Google** on configured Macs and an in-app setup guide for a personal desktop client.

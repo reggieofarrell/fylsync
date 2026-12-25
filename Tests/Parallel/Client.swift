@@ -54,7 +54,14 @@ private final class Fixture: DriveTransport {
         let fixture = Fixture(Int(args[1])!, args[3] == "parallel", phase)
         let dir = root.appendingPathComponent(download ? "receive" : "send")
         let id = UUID(uuidString: download ? "00000000-0000-4000-8000-000000000002" : "00000000-0000-4000-8000-000000000001")!
-        let job = Job(id: id, name: "test", local: dir.path, remote: "project", isDrive: true)
+        var job = Job(id: id, name: "test", local: dir.path, remote: "project", isDrive: true, settings: SyncSettings(vaultMode: .off))
+        #if !SERIAL_BASELINE
+        if download {
+            let archive = root.appendingPathComponent("Archive")
+            try makePrivate(archive)
+            job.settings.vaultLocation = try SyncService.location(archive)
+        }
+        #endif
         let limit = Int64(args[4])!
         let lock = NSLock()
         var stop = false
@@ -69,7 +76,7 @@ private final class Fixture: DriveTransport {
         var last = TransferStats(), peak = 0
         let start = ProcessInfo.processInfo.systemUptime
         do {
-            _ = try client().execute(preview, [:], statistics: { stat in
+            let run = try client().execute(preview, [:], statistics: { stat in
                 precondition(stat.transferred >= last.transferred && stat.total <= limit && stat.transferred <= stat.total)
                 precondition(stat.fileBytes <= stat.fileTotal)
                 #if !SERIAL_BASELINE
@@ -80,6 +87,9 @@ private final class Fixture: DriveTransport {
                 }
                 last = stat
             })
+            #if !SERIAL_BASELINE
+            precondition(!FileManager.default.fileExists(atPath: run.path) && last.warning == nil)
+            #endif
         } catch {
             if phase == "upload-fault" && error.localizedDescription.contains("rate limit") ||
                 phase == "download-cancel" && cancelled() ||

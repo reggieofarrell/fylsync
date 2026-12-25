@@ -36,7 +36,7 @@ private func folder(_ url: URL) throws -> URL {
         let local = try folder(parent.appendingPathComponent("Master"))
         let remote = try folder(parent.appendingPathComponent("Shared"))
         let third = try folder(parent.appendingPathComponent("Partner"))
-        let job = Job(name: "Song", local: local.path, remote: remote.path, isDrive: false)
+        let job = Job(name: "Song", local: local.path, remote: remote.path, isDrive: false, settings: SyncSettings(vaultMode: .full))
         let partner = Job(name: "Song", local: third.path, remote: remote.path, isDrive: false)
         let empty = try compare(job)
         try check(empty.changes.isEmpty && empty.initial, "empty pair")

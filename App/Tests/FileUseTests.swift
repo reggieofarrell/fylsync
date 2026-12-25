@@ -56,7 +56,7 @@ extension ModelTests {
         let other = root.appendingPathComponent(path)
         try Data("unrelated".utf8).write(to: other)
         try Data("first".utf8).write(to: source)
-        let job = Job(name: "Use test", local: left.path, remote: right.path, isDrive: false)
+        let job = Job(name: "Use test", local: left.path, remote: right.path, isDrive: false, settings: SyncSettings(vaultMode: .full))
         let model = FylSyncModel(demo: false)
         model.addOrRename(job)
         let copy = try await preview(model)

@@ -87,18 +87,52 @@ typealias Cancelled = () -> Bool
 
 enum SyncMode: String, Codable, CaseIterable { case twoWay, mirror, update, custom }
 enum CustomRule: String, Codable, CaseIterable { case left, right, skip, ask }
+enum VaultMode: String, Codable, CaseIterable {
+    case off, protect, full
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .protect: return "Protect destructive changes"
+        case .full: return "Full history"
+        }
+    }
+}
+
+struct VaultLocation: Codable, Equatable {
+    let path: String
+    let identity: String
+}
+
 struct SyncSettings: Codable, Equatable {
     var mode: SyncMode = .twoWay
     var reverse = false
     var exclusions: [String] = []
     var keepRuns: Int? = nil
+    // Older pairs lack this key and retain their original full-history behavior.
+    var vaultMode: VaultMode? = .protect
+    var historyMode: VaultMode { vaultMode ?? .full }
+    var vaultLocation: VaultLocation?
+    var keepDays: Int?
+    var maxVaultBytes: Int64?
+    var hasLimits: Bool {
+        historyMode != .off && (keepRuns != nil || keepDays != nil || maxVaultBytes != nil)
+    }
     var leftOnly: CustomRule = .left
     var rightOnly: CustomRule = .right
     var different: CustomRule = .ask
 
     func validate() throws {
+        guard keepDays.map({ (1...36500).contains($0) }) ?? true,
+              maxVaultBytes.map({ $0 > 0 && $0 <= 1_000_000_000_000_000 }) ?? true else {
+            throw FylSyncError("Choose a positive storage limit and an age between 1 and 36,500 days.")
+        }
+        if let location = vaultLocation {
+            guard location.path.hasPrefix("/"), !location.path.contains("\0"), !location.identity.isEmpty else {
+                throw FylSyncError("Choose a valid Version Vault folder.")
+            }
+        }
         guard keepRuns.map({ (1...1000).contains($0) }) ?? true else {
-            throw FylSyncError("Choose between 1 and 1,000 verified versions or keep all.")
+            throw FylSyncError("Choose between 1 and 1,000 verified runs or keep all.")
         }
         guard exclusions.count <= 200 else { throw FylSyncError("Use 200 or fewer exclusion patterns.") }
         for rule in exclusions {
@@ -124,7 +158,7 @@ extension Job {
         local = try c.decode(String.self, forKey: .local)
         remote = try c.decode(String.self, forKey: .remote)
         isDrive = try c.decode(Bool.self, forKey: .isDrive)
-        settings = try c.decodeIfPresent(SyncSettings.self, forKey: .settings) ?? SyncSettings()
+        settings = try c.decodeIfPresent(SyncSettings.self, forKey: .settings) ?? SyncSettings(vaultMode: .full)
         try settings.validate()
     }
 }

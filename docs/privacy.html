@@ -15,7 +15,7 @@
 </header>
 <main>
 
-<p class="kicker">FylSync for Mac · Version 0.7.0</p>
+<p class="kicker">FylSync for Mac · Version 0.7.1</p>
 <h1>Privacy policy</h1>
 <p class="lead">FylSync compares and syncs files on your Mac. If you connect Google Drive, the app communicates directly with Google. The developer does not receive a copy of your files or sign-in credentials.</p>
 <h2>What the app reads and why</h2>
@@ -27,10 +27,11 @@
 <p>FylSync has no developer-operated file server or analytics service. It does not sell Google user data, use it for advertising or train AI models with it. FylSync’s use and transfer of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
 <h2>What stays on your Mac</h2>
 <p>FylSync uses HTTPS for Google API requests. The app holds access tokens in memory and saves the refresh token, client details and account profile in a device-only Keychain item. A separate desktop client configuration may also be present on your Mac or in the app.</p>
-<p>Folder pairs, file metadata, sync history, transfer state and recovery copies are stored under <code>~/Library/Application Support/FylSync/</code>. Transfers can leave partial files and sensitive upload session links there. Keep this folder private. Recovery copies are kept indefinitely by default. You can set a retention limit for each pair.</p>
+<p>Folder pairs, file metadata, sync history, transfer state and recovery copies are stored under <code>~/Library/Application Support/FylSync/</code>. Transfers can leave partial files and sensitive upload session links there. Keep this folder private. If you choose a custom vault location, recovery copies and partial downloads for that pair go into a FylSync Vault folder there. Upload session links stay on your Mac. Keep any external disk private too.</p>
+<p>New folder pairs save previous contents when FylSync replaces or deletes files. Older pairs keep full history. You can switch history off for future syncs, set limits by age, size or number of verified runs, or clear verified copies to Trash. Copies stay indefinitely without limits or manual removal. Every mode can leave files after an interruption. Changing the vault location leaves previous copies in place.</p>
 <h2>Disconnect or remove data</h2>
 <p>In FylSync, choose <strong>Google Drive → Disconnect</strong> to delete the saved Keychain sign-in on this Mac. To revoke the Google grant, remove FylSync in <a href="https://myaccount.google.com/connections">Google Account connections</a>.</p>
-<p>Disconnecting leaves your files, folder settings, recovery copies and separate client configuration in place. To remove all local app data, first save any recovery copies you need, disconnect, quit FylSync and remove its Application Support folder. Manage working files, backups and Drive copies separately. Removing app data also removes the sync history used to recognize deletions.</p>
+<p>Disconnecting leaves your files, folder settings, recovery copies and separate client configuration in place. To remove all local app data, first save any recovery copies you need, disconnect, quit FylSync and remove its Application Support folder. Review any custom vault locations and Trash separately, along with working files, backups and Drive copies. Removing app data also removes the sync history used to recognize deletions.</p>
 <h2>This site and privacy questions</h2>
 <p>These pages contain no analytics scripts or tracking pixels. If hosted on GitHub Pages, visits are subject to the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub privacy statement</a>. For questions, use the support address shown on the Google consent screen. Please keep credentials, transfer links and private files out of support requests.</p>
 </main>

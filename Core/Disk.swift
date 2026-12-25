@@ -513,3 +513,84 @@ extension Disk {
         throw FylSyncError("Could not find an unused filename for the restored copy.")
     }
 }
+
+// Only temporary files from this exact run may be unlinked. Pin the root and
+// compare each staged identity after commit. Never recurse over unknown content.
+final class TemporaryCopies {
+    private let url: URL
+    private let root: Descriptor
+    private var expected = [String:String]()
+    private let changed = FylSyncError("Temporary files changed. Inspect the recovery folder in Finder.")
+
+    init(run: URL) throws {
+        url = run
+        root = try Descriptor(open(run.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY), run.path)
+    }
+
+    private func statEntry(_ key: String, directory: Bool = false) throws -> stat {
+        var s = stat()
+        guard fstatat(root.raw, key, &s, AT_SYMLINK_NOFOLLOW_ANY) == 0,
+              try s.st_dev == root.info().st_dev, s.st_uid == geteuid(),
+              directory ? s.st_mode & S_IFMT == S_IFDIR : s.st_mode & S_IFMT == S_IFREG && s.st_nlink == 1 else { throw changed }
+        return s
+    }
+
+    func remember(_ files: [(String, Stamp)]) throws {
+        for (key, stamp) in files {
+            try validatePath(key)
+            let entry = try statEntry(key)
+            guard entry.st_size == stamp.size else { throw changed }
+            expected[key] = fileToken(entry)
+        }
+    }
+
+    func discard(removeRun: Bool, journal: Data, finished: Int) throws {
+        let parent = try Descriptor(open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY), url.path)
+        func checkRoot() throws {
+            var current = stat()
+            guard fstatat(parent.raw, url.lastPathComponent, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                  try fileID(current) == fileID(root.info()) else { throw changed }
+        }
+        try checkRoot()
+        if removeRun {
+            var controls = ["Review.json": journal]
+            if finished >= 100 { controls["LastCheckpoint.txt"] = Data(String(finished / 100 * 100).utf8) }
+            for (name, data) in controls {
+                let s = try statEntry(name)
+                guard s.st_size == data.count, try Data(contentsOf: url.appendingPathComponent(name)) == data else { throw changed }
+                expected[name] = fileToken(s)
+            }
+        }
+        var folders = [String:String]()
+        for (key, token) in expected {
+            guard try fileToken(statEntry(key)) == token else { throw changed }
+            var prefix = (key as NSString).deletingLastPathComponent
+            while !prefix.isEmpty && folders[prefix] == nil {
+                folders[prefix] = try fileID(statEntry(prefix, directory: true))
+                prefix = (prefix as NSString).deletingLastPathComponent
+            }
+        }
+        func remove(_ key: String, directory: Bool, token: String) throws {
+            let name = (key as NSString).lastPathComponent
+            let path = (key as NSString).deletingLastPathComponent
+            let dir = try path.isEmpty ? root : Descriptor(openat(root.raw, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY), path)
+            if !path.isEmpty, try fileID(dir.info()) != folders[path] { throw changed }
+            var live = stat()
+            guard fstatat(dir.raw, name, &live, AT_SYMLINK_NOFOLLOW) == 0,
+                  (directory ? fileID(live) : fileToken(live)) == token else { throw changed }
+            if unlinkat(dir.raw, name, directory ? AT_REMOVEDIR : 0) != 0 {
+                if directory && !removeRun && errno == ENOTEMPTY { return }
+                throw posixFailure("Cannot remove temporary copy", key)
+            }
+        }
+        for (key, token) in expected where key.contains("/") { try remove(key, directory: false, token: token) }
+        for key in folders.keys.sorted(by: { $0.count > $1.count }) {
+            try remove(key, directory: true, token: folders[key]!)
+        }
+        if removeRun {
+            try checkRoot()
+            for (key, token) in expected where !key.contains("/") { try remove(key, directory: false, token: token) }
+            guard unlinkat(parent.raw, url.lastPathComponent, AT_REMOVEDIR) == 0 else { throw changed }
+        }
+    }
+}

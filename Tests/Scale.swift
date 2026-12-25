@@ -67,7 +67,8 @@ import Darwin
         try testStreamIntegrity(root: root)
         let local = root.appendingPathComponent("local"), remote = root.appendingPathComponent("remote")
         for folder in [local, remote] { try fm.createDirectory(at: folder, withIntermediateDirectories: false) }
-        let job = Job(name: "Scale", local: local.path, remote: remote.path, isDrive: false)
+        let off = ProcessInfo.processInfo.environment["FYLSYNC_SCALE_OFF"] == "1"
+        let job = Job(name: "Scale", local: local.path, remote: remote.path, isDrive: false, settings: SyncSettings(vaultMode: off ? .off : .full))
         let n = 2200
         let big = CommandLine.arguments.contains("--large")
         let bigFile = big || CommandLine.arguments.contains("--large-file")
@@ -101,9 +102,14 @@ import Darwin
         let after = try compare()
         try require(!after.initial && after.changes.isEmpty, "agreement after transfer")
         try require(after.remote.mapValues(\.digest) == expected && after.local.mapValues(\.digest) == expected, "round-trip hashes")
+        try require(fm.fileExists(atPath: vault.path) == !off, "expected vault mode")
+        if off {
+            let catalog = try SyncService.vaultContents(job, progress: { _,_,_ in }, cancelled: { false })
+            try require(catalog.items.isEmpty && catalog.unavailable == 0 && catalog.allocated == 0, "no staged copies left")
+        }
         for (path, item) in after.remote {
             try autoreleasepool {
-                let saved = vault.appendingPathComponent("Local").appendingPathComponent(path)
+                let saved = (off ? local : vault.appendingPathComponent("Local")).appendingPathComponent(path)
                 try compareBytes(remote.appendingPathComponent(path), saved)
                 try require(item.size == plan.local[path]?.size, "destination size")
             }
@@ -117,7 +123,7 @@ import Darwin
         try require(getrusage(RUSAGE_SELF, &usage) == 0, "memory measurement")
         let peakMiB = Double(usage.ru_maxrss) / Double(mib) // macOS reports bytes
         try require(peakMiB < 256, "peak RSS \(peakMiB) MiB")
-        report("PASS – \(n) files, \(count) bytes, largest \(largest). Destination and recovery bytes matched. One edit isolated. Peak RSS \(String(format: "%.1f", peakMiB)) MiB. Elapsed \(Int(Date().timeIntervalSince(start))) s.")
+        report("PASS – \(n) files, \(count) bytes, largest \(largest). Destination bytes matched. Vault \(job.settings.historyMode.title). One edit isolated. Peak RSS \(String(format: "%.1f", peakMiB)) MiB. Elapsed \(Int(Date().timeIntervalSince(start))) s.")
     }
     static func main() {
         do { try run() }

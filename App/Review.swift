@@ -19,6 +19,13 @@ extension SyncMode {
 }
 
 extension SyncSettings {
+    var vaultLimits: String {
+        var parts = [String]()
+        if let keepRuns { parts.append(keepRuns == 1 ? "1 run" : "\(keepRuns) runs") }
+        if let keepDays { parts.append(keepDays == 1 ? "1 day" : "\(keepDays) days") }
+        if let maxVaultBytes { parts.append(fileSize(maxVaultBytes)) }
+        return parts.joined(separator: " · ")
+    }
     var arrow: String { mode.directional ? (reverse ? "arrow.left" : "arrow.right") : "arrow.left.arrow.right" }
     func summary(_ job: Job) -> String {
         guard mode.directional else { return mode == .twoWay ? "Two-way sync" : "Custom rules" }
@@ -106,7 +113,7 @@ struct ReviewConsent {
 
     func permits(_ plan: Plan, counts: ReviewCounts) -> Bool {
         (!plan.interrupted || reviewedRecovery)
-            && (plan.job.settings.keepRuns == nil || reviewedRetention)
+            && (!plan.job.settings.hasLimits || reviewedRetention)
             && (!counts.needsConfirmation || reviewedReplacements)
     }
 }

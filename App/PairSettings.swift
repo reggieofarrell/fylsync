@@ -11,9 +11,11 @@ struct PairSettingsView: View {
     @State private var patterns: String
     @State private var analysisFiles: Bool
     @State private var backups: Bool
-    @State private var limitText: String
-    private var limit: Int { Int(limitText) ?? 0 }
-    @State private var retain = false
+    @State private var runs: String
+    @State private var age: String
+    @State private var size: String
+    @State private var mode: VaultMode
+    @State private var usage: String = "Checking…"
     @State private var accepted = false
     @State private var issue: String?
 
@@ -26,11 +28,18 @@ struct PairSettingsView: View {
         _analysisFiles = State(initialValue: settings.exclusions.contains("*.asd"))
         _backups = State(initialValue: settings.exclusions.contains("Backup/"))
         _patterns = State(initialValue: settings.exclusions.filter { $0 != "*.asd" && $0 != "Backup/" }.joined(separator: "\n"))
-        _limitText = State(initialValue: String(settings.keepRuns ?? 10))
-        _retain = State(initialValue: settings.keepRuns != nil)
+        _runs = State(initialValue: settings.keepRuns.map(String.init) ?? "")
+        _age = State(initialValue: settings.keepDays.map(String.init) ?? "")
+        _size = State(initialValue: settings.maxVaultBytes.map { String(Double($0) / 1e9) } ?? "")
+        _mode = State(initialValue: settings.historyMode)
     }
 
-    private var changedRetention: Bool { retain && job.settings.keepRuns != limit }
+    private var changedRetention: Bool {
+        mode != .off && (!age.isEmpty || !runs.isEmpty || !size.isEmpty) &&
+        (Int(runs) != job.settings.keepRuns || Int(age) != job.settings.keepDays ||
+         Double(size.replacingOccurrences(of: ",", with: ".")) != job.settings.maxVaultBytes.map { Double($0) / 1e9 } ||
+         job.settings.historyMode == .off || draft.vaultLocation != job.settings.vaultLocation)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
@@ -64,10 +73,12 @@ struct PairSettingsView: View {
                     .disabled(model.demo)
             }
         }
-        .frame(width: 516, height: 458).padding(22)
+        .frame(width: 540, height: 550).padding(22)
         .onChange(of: section) { issue = nil }
-        .onChange(of: limit) { accepted = false }
-        .onChange(of: retain) { accepted = false }
+        .onChange(of: [runs, age, size, mode.rawValue, draft.vaultLocation?.path ?? ""]) {
+            accepted = false
+            issue = nil
+        }
     }
 
     private var rules: some View {
@@ -141,27 +152,94 @@ struct PairSettingsView: View {
 
     private var vault: some View {
         Group {
-            Label("Recovery copies on this Mac", systemImage: "archivebox")
-                .font(.headline).foregroundStyle(Color.inkBlue)
-            Text("By default, FylSync keeps every recovery folder. An independent backup is still important.")
-                .foregroundStyle(.secondary)
-            Toggle("Limit the number of verified runs kept for this pair", isOn: $retain)
-            if retain {
-                HStack {
-                    Text("Keep the most recent")
-                    TextField("Runs", text: $limitText)
-                        .frame(width: 58).multilineTextAlignment(.trailing)
-                    Stepper("Runs", value: Binding(get: { min(max(limit, 1), 1000) },
-                                                  set: { limitText = String($0) }), in: 1...1000).labelsHidden()
-                    Text("verified runs")
+            Picker("Save versions", selection: $mode) {
+                ForEach(VaultMode.allCases, id: \.self) { Text($0.title).tag($0) }
+            }.labelsHidden().pickerStyle(.segmented)
+            Group {
+                switch mode {
+                case .off:
+                    Text("Keep existing versions. Remove temporary copies after each verified sync. Keep the selected disk connected for staging. Interrupted runs stay available in Finder.")
+                case .protect:
+                    Text("Keep the previous contents of replaced or deleted files. New files and renames use temporary space only.")
+                case .full:
+                    Text("Keep the originals involved in each sync, including new files and renames. The first sync can save a whole project.")
                 }
-                Label("After verification, FylSync can move older eligible recovery folders to Trash. Only unmodified runs created with retention support qualify.", systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(Color.ochre)
+            }.font(.callout).foregroundStyle(mode == .off ? Color.ochre : .secondary)
+            Divider()
+            HStack {
+                Label("Vault location", systemImage: "externaldrive").font(.headline)
+                Spacer()
+                if draft.vaultLocation != nil {
+                    Button("Use Default") { draft.vaultLocation = nil }
+                }
+                Button("Choose…") { chooseVault() }.disabled(model.demo)
+            }
+            let path = draft.vaultLocation?.path ?? SyncService.home.appendingPathComponent("Recovery").path
+            Text((path as NSString).abbreviatingWithTildeInPath)
+                .lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled)
+            Text(usage).font(.callout).foregroundStyle(.secondary)
+                .task(id: path) {
+                    if model.demo { usage = "Sample vault · 1.2 GB on disk"; return }
+                    var sample = job
+                    sample.settings.vaultLocation = draft.vaultLocation
+                    let target = sample
+                    usage = "Checking…"
+                    let scan = Task.detached {
+                        // Read-only estimate. Avoid blocking a new Compare when the sheet closes.
+                        try? Retention.catalog(target, progress: { _,_,_ in }, cancelled: { Task.isCancelled })
+                    }
+                    let result = await withTaskCancellationHandler {
+                        await scan.value
+                    } onCancel: {
+                        scan.cancel()
+                    }
+                    guard !Task.isCancelled else { return }
+                    usage = result.map { ($0.incomplete ? "At least " : "") + fileSize($0.allocated) + " on disk · " + fileSize($0.bytes) + " verified" } ?? "Usage unavailable. Check the selected disk."
+                }
+            if draft.vaultLocation != job.settings.vaultLocation {
+                Text("Previous copies stay at their current location. Select it again to browse them. Keep the new folder private and connected during sync.")
+                    .font(.callout).foregroundStyle(Color.ochre)
+            }
+            if mode != .off {
+                Divider()
+                Text("History limits").font(.headline)
+                HStack(spacing: 12) {
+                    field("Verified runs", value: $runs)
+                    field("Age in days", value: $age)
+                    field("Size in GB", value: $size)
+                }
+                Text("Leave blank for unlimited. Each run is one set of versions. After verification, whole runs exceeding any limit move to Trash, oldest first. Even the latest run goes to Trash if it exceeds the size limit.")
+                    .font(.callout).foregroundStyle(.secondary)
                 if changedRetention {
-                    Toggle("Allow older eligible runs to move to Trash.", isOn: $accepted)
+                    Toggle("Allow runs beyond these limits to move to Trash.", isOn: $accepted)
                 }
             }
         }
+    }
+
+    private func field(_ name: String, value: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(name).font(.callout)
+            TextField(name, text: value, prompt: Text("Unlimited")).labelsHidden()
+        }
+    }
+
+    private func chooseVault() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose Folder"
+        panel.message = "Choose a private folder outside your synced folders. FylSync will create a FylSync Vault subfolder here."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let location = try SyncService.location(url)
+            var candidate = job
+            candidate.settings.vaultLocation = location
+            try SyncService.checkSeparation(model.jobs.filter { $0.id != job.id } + [candidate])
+            draft.vaultLocation = location
+            issue = nil
+        } catch { issue = error.localizedDescription }
     }
 
     private func save() {
@@ -173,11 +251,26 @@ struct PairSettingsView: View {
             let rule = line.trimmingCharacters(in: .whitespaces)
             if !rule.isEmpty && !settings.exclusions.contains(rule) { settings.exclusions.append(rule) }
         }
-        settings.keepRuns = retain ? limit : nil
-        if retain && !(1...1000).contains(limit) {
-            section = .vault
-            issue = "Choose between 1 and 1,000 runs."
-            return
+        settings.vaultMode = mode
+        if mode != .off {
+            settings.keepRuns = Int(runs)
+            settings.keepDays = Int(age)
+            guard (runs.isEmpty || (1...1000).contains(Int(runs) ?? 0)),
+                  (age.isEmpty || (1...36500).contains(Int(age) ?? 0)) else {
+                section = .vault
+                issue = "Use 1–1,000 runs and 1–36,500 days, or leave blank."
+                return
+            }
+            settings.maxVaultBytes = nil
+            if !size.isEmpty {
+                guard let gb = Double(size.replacingOccurrences(of: ",", with: ".")),
+                      (0.000000001...1_000_000).contains(gb) else {
+                    section = .vault
+                    issue = "Enter a positive size in GB, or leave blank."
+                    return
+                }
+                settings.maxVaultBytes = Int64((gb * 1e9).rounded())
+            }
         }
         if changedRetention && !accepted {
             section = .vault

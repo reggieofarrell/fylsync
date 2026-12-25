@@ -48,6 +48,13 @@ struct LayoutTests {
         _ = try capture(PairSettingsView(model:model, job: custom), "settings")
         _ = try capture(PairSettingsView(model:model, job: custom, section:.exclusions), "exclusions")
         _ = try capture(PairSettingsView(model:model, job: custom, section:.vault), "retention")
+        custom.settings.vaultMode = .off
+        _ = try capture(PairSettingsView(model:model, job: custom, section:.vault), "vault-off")
+        custom.settings.vaultMode = .full
+        custom.settings.keepDays = 30
+        custom.settings.maxVaultBytes = 5_000_000_000
+        custom.settings.vaultLocation = VaultLocation(path:"/Volumes/Studio/Recovery", identity:"sample")
+        _ = try capture(PairSettingsView(model:model, job: custom, section:.vault), "vault-full")
         let stats = TransferStats(file:"Project/Samples/Recorded/take-01.wav", activeFiles:4, fileBytes:7_500_000,
             fileTotal:16_000_000, transferred:710_000_000, total:1_000_000_000, bytesPerSecond:3_900_000, remainingSeconds:74, phase:"Upload")
         let work = WorkStatus(operation:"Syncing folders", detail:"Applying changes · 12 of 24", statistics:stats)
@@ -79,7 +86,7 @@ struct LayoutTests {
         _ = try capture(DrivePicker(browser:browser,picked:{ _ in }), "picker-dark")
         model.sampleFileUse(FileUseReport(unavailable:true))
         _ = try capture(Confirmation(model:model, plan:model.plan!), "check-unavailable")
-        print("FylSync layout: 22 sample screens rendered, selection changed")
+        print("FylSync layout: 24 sample screens rendered, selection changed")
     }
 }
 #endif

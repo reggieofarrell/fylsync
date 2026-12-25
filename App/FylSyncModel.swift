@@ -320,6 +320,8 @@ final class FylSyncModel: ObservableObject {
         try settings.validate()
         var updated = library
         updated.pairs[index].settings = settings
+        try SyncService.checkSeparation(updated.pairs)
+        try SyncService.checkLocation(updated.pairs[index])
         sheet = nil
         if save(updated) { clear() }
     }
@@ -370,6 +372,22 @@ final class FylSyncModel: ObservableObject {
             switch result {
             case .success(let contents): self.vault = contents
             case .failure(let error): self.vaultError = error.localizedDescription
+            }
+        }
+    }
+
+    func clearVault(_ expected: Job, runs: Set<String>) {
+        guard !demo, !busy, sheet == .vault, restorePlan == nil, job == expected,
+              !runs.isEmpty, runs == vault.runs, storeError == nil else { return }
+        vaultError = nil
+        run("Clearing Version Vault", detail: "Checking verified copies before moving them to Trash…") { _, cancelled, _ in
+            try SyncService.clearVault(expected, runs: runs, cancelled: cancelled)
+        } finish: { result, stopped in
+            switch result {
+            case .success: self.openVault()
+            case .failure(let error):
+                self.vault = VaultCatalog()
+                self.vaultError = stopped ? "Stopped. Some copies may already be in Trash. Refresh the vault." : error.localizedDescription
             }
         }
     }
@@ -435,7 +453,7 @@ final class FylSyncModel: ObservableObject {
         guard !demo, let job else { return }
         let parent = SyncService.vault(for: job).standardizedFileURL
         let url = run?.vault?.standardizedFileURL ?? parent
-        guard url == parent || (url.isFileURL && url.deletingLastPathComponent().path == parent.path),
+        guard (try? SyncService.checkLocation(job)) != nil, url == parent || (url.isFileURL && url.deletingLastPathComponent().path == parent.path),
               (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
             sheet = nil
             error = "This recovery folder is unavailable. Check the version vault and Trash. Older verified copies may have been moved by the pair’s retention settings."
@@ -509,7 +527,7 @@ final class FylSyncModel: ObservableObject {
                 var details = plan.changes.isEmpty ? "Comparison saved without transferring files." :
                     "\(counts.selected) selected · \(counts.replaces) replaced · \(counts.deletes) deleted · \(counts.moves) moved"
                 if let skipped = plan.skippedSummary { details += "\n" + skipped }
-                entry = RunRecord(title: title, details: details, success: true, vault: vault,
+                entry = RunRecord(title: title, details: details, success: true, vault: FileManager.default.fileExists(atPath: vault.path) ? vault : nil,
                                   partial: plan.isPartial, warning: self.runWarning)
                 self.completed = entry
             case .failure(let failure):

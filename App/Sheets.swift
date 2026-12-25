@@ -21,6 +21,7 @@ struct PairEditor: View {
         model.connected ? verified != nil : (try? DriveFolder(drivePath)) != nil
     }
     @State private var drive = true
+    @State private var vaultMode: VaultMode = .protect
     @State private var issue: String?
     private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var drivePath: String { remote.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -44,6 +45,13 @@ struct PairEditor: View {
                     folder("Right folder", path: $second)
                 }
                 Divider()
+                Picker("Version Vault", selection: $vaultMode) {
+                    ForEach(VaultMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                if vaultMode == .off {
+                    Text("No new versions after successful syncs. Temporary disk space is still required.")
+                        .font(.callout).foregroundStyle(Color.ochre)
+                }
                 Label("Close files and keep a backup. FylSync copies file contents only. Two-way sync can replace or delete files on either side. Leave space on this Mac for recovery copies and temporary files.",
                       systemImage: "arrow.left.arrow.right").foregroundStyle(.secondary).lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -165,7 +173,10 @@ struct PairEditor: View {
                     throw FylSyncError("This pair already exists.")
                 }
             }
-            model.addOrRename(Job(name: cleanName, local: local, remote: other, isDrive: drive), chosen: drive ? verified : nil)
+            let pair = Job(name: cleanName, local: local, remote: other, isDrive: drive,
+                           settings: SyncSettings(vaultMode: vaultMode))
+            try SyncService.checkSeparation(model.jobs + [pair])
+            model.addOrRename(pair, chosen: drive ? verified : nil)
         } catch {
             issue = error.localizedDescription
         }
@@ -447,8 +458,8 @@ struct Confirmation: View {
             if plan.interrupted {
                 Toggle("I checked both folders and the recovery copies.", isOn: $consent.reviewedRecovery)
             }
-            if let keep = plan.job.settings.keepRuns {
-                Toggle("Keep \(keep) verified runs and move older eligible copies to Trash.", isOn: $consent.reviewedRetention)
+            if plan.job.settings.hasLimits {
+                Toggle("Move verified runs beyond \(plan.job.settings.vaultLimits) to Trash.", isOn: $consent.reviewedRetention)
             }
             if counts.needsConfirmation {
                 Toggle("I reviewed the replacements (\(counts.replaces)) and deletions (\(counts.deletes)).", isOn: $consent.reviewedReplacements)
@@ -498,8 +509,12 @@ struct Confirmation: View {
                 if counts.keepBoth > 0 {
                     Text("Keep both (\(counts.keepBoth)) saves the right version with a new name in both folders. The left version takes the original name.")
                 }
-                Text("All checked changes are included, even those hidden by filters. Write size covers new and replaced files. Allow space for recovery copies.")
+                Text("All checked changes are included, even those hidden by filters. Write size covers new and replaced files. Allow space for temporary copies.")
                     .foregroundStyle(.secondary)
+                if plan.job.settings.historyMode == .off {
+                    Label("Version Vault is off. This sync won’t leave new recovery copies after verification.", systemImage: "archivebox")
+                        .font(.callout).foregroundStyle(Color.ochre)
+                }
             }
             if !saving {
                 Text("Keep these files closed on both Macs until the sync finishes.")

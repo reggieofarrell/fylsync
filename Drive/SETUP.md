@@ -72,6 +72,8 @@ FylSync rechecks both sides before sending the final upload chunk. A metadata ve
 
 ## Recover a file on one Mac
 
+Set **Sync settings → Version vault** separately on each Mac. New pairs save the contents of replaced or deleted files. **Full history** also retains sources, including the initial transfer. With **Off**, successful syncs leave no new recovery copies. All modes need temporary space and can preserve interrupted runs. A custom vault folder also holds partial downloads. Keep that disk private and connected. Changing locations leaves earlier copies in place.
+
 Each Mac keeps its own recovery copies. Select the pair and open **Sync → Show Version Vault** on the Mac that saved the version. Select a file, click **Restore…**, check the local path and confirm. If the file already exists FylSync offers a new name. No Drive access is needed for this step. To share the result, review the next **Compare** and **Sync**. The other Mac can then compare and sync to receive it.
 
 ## Live test results for 0.3.0

@@ -235,7 +235,10 @@ with tempfile.TemporaryDirectory(prefix="FylSync-parallel-", dir=client.parent) 
             assert events["corrupted"] == 1 and not list((base/"receive").iterdir())
             run("download-cancel")
             assert not list((base/"receive").iterdir())
-            assert any(f.stat().st_size >= 8*MIB for f in (base/"state").rglob("*.part"))
+            cache = base/"Archive"/"FylSync Vault"/"Downloads" if (base/"Archive").exists() else base/"state"
+            assert any(f.stat().st_size >= 8*MIB for f in cache.rglob("*.part"))
+            if (base/"Archive").exists():
+                assert not list((base/"state").rglob("*.part"))
         run("download")
         server.shutdown()
     for i, size in enumerate(sizes):
@@ -244,6 +247,6 @@ with tempfile.TemporaryDirectory(prefix="FylSync-parallel-", dir=client.parent) 
             for block in iter(lambda: f.read(MIB), b""):
                 h.update(block)
         assert h.hexdigest() == digests[i]
-    assert not list((base/"state").rglob("*.part"))
+    assert not list(base.rglob("*.part"))
     assert not list((base/"state").rglob("*.pending.json"))
     print("PASS", mode, len(sizes), "files verified both ways", dict(events), flush=True)

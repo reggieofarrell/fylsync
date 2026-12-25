@@ -17,6 +17,10 @@ struct VaultVersion: Equatable, Identifiable {
 struct VaultCatalog {
     var items = [VaultVersion]()
     var unavailable = 0
+    var allocated: Int64 = 0
+    var incomplete = false
+    var bytes: Int64 { items.reduce(0) { $0 + $1.stamp.size } }
+    var runs: Set<String> { Set(items.map(\.run)) }
 }
 
 struct RestorePlan: Equatable {
@@ -30,6 +34,11 @@ struct RestorePlan: Equatable {
 extension SyncService {
     static func vaultContents(_ job: Job, progress: Report, cancelled: Cancelled) throws -> VaultCatalog {
         try exclusive(home) { try Retention.catalog(job, progress: progress, cancelled: cancelled) }
+    }
+
+    static func clearVault(_ job: Job, runs: Set<String>, cancelled: Cancelled) throws {
+        guard !runs.isEmpty else { return }
+        try exclusive(home) { try Retention.enforce(job, clearing: runs, cancelled: cancelled) }
     }
 
     static func reviewRestore(_ item: VaultVersion, for job: Job, cancelled: @escaping Cancelled) throws -> RestorePlan {

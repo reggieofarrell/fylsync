@@ -1,4 +1,4 @@
-# FylSync • Mac preview 0.7.0
+# FylSync • Mac preview 0.7.1
 
 [Website](https://reggieofarrell.github.io/fylsync/) · [Privacy policy](https://reggieofarrell.github.io/fylsync/privacy.html) · [Terms of use](https://reggieofarrell.github.io/fylsync/terms.html)
 
@@ -59,7 +59,7 @@ Collect any linked media and check application, plug-in and library compatibilit
 
 ## Choosing what to sync
 
-**Sync settings** applies to the selected pair on this Mac. Saving a change clears the previous comparison. Existing pairs start with two-way sync, no custom exclusions and unlimited recovery history.
+**Sync settings** applies to the selected pair on this Mac. Saving a change clears the previous comparison. New pairs start with two-way sync, no custom exclusions and protection for replaced and deleted files. Existing pairs keep their settings.
 
 | Mode | Effect on included files |
 | --- | --- |
@@ -77,7 +77,7 @@ The checkboxes in the comparison affect only this review. **All** includes every
 ## What happens to changes in Two-way mode
 
 - An unchanged file transfers no content between endpoints when the checksum is available. Local files are hashed on each scan. Drive files can require a download for hashing.
-- A change on one side copies to the other. A one-sided deletion after an agreed version will propose removing the other copy. Mac deletions have local recovery copies. Drive removals use Trash and can require the owner.
+- A change on one side copies to the other. A one-sided deletion after an agreed version will propose removing the other copy. With protection enabled, FylSync saves the previous contents when it deletes a file. Drive removals use Trash and can require the owner.
 - If two versions differ from the last agreement, **Keep both** saves the right version as a sibling on both sides. The left version keeps the original filename. When one side was deleted and the other edited, this choice restores the surviving file. Choosing a missing side instead propagates its deletion.
 - A unique, unchanged file can appear as a move or rename after the first agreed version. FylSync checks the content hash on both sides and the recorded Drive file ID where applicable. It renames on disk or updates Drive metadata, keeping the same Drive ID. Duplicate content, edits or uncertain identity can leave separate creation and deletion rows or require review. FylSync installs new files before replacing existing files and processes deletions last. Empty folders are not copied or removed.
 - The app transfers ordinary file contents only. It does not replicate ownership, permissions, tags, filesystem metadata or executable bits between endpoints. Original local files are captured using an APFS clone or a full filesystem copy where supported. A destination is a new user-private file. Do not use this build for system folders, applications, library bundles, live databases, executables, cloud placeholders or folders requiring preservation of Mac metadata.
@@ -87,7 +87,7 @@ The checkboxes in the comparison affect only this review. **All** includes every
 
 FylSync reuses network connections within each Google Drive operation. Up to four files can download together into recovery, and FylSync can upload or install up to four independent new files at once. Folder creation on Drive, moves, replacements, conflict decisions and deletions remain ordered. A failure stops new work and can leave some files already transferred. Review both sides again before retrying.
 
-FylSync streams large files in pieces. Leave room for the destination files, staged data, recovery copies and the transfer cache. The first run can retain a copy of the whole project. The version vault keeps all copies by default.
+FylSync streams large files in pieces. Leave room for the destination files, staged data, recovery copies and the transfer cache. Even with the vault off, a first sync may temporarily stage the entire project. Full history retains those copies.
 
 **To retry, stay on the same Mac and use the same saved pair.** Check both folders and the version vault first. Choose **Compare**, review the entire proposal, then choose **Sync** and confirm. If the latest comparison finds matching files and asks you to **Save comparison**, check for missing files before accepting. FylSync never continues a cancelled transfer in the background.
 
@@ -101,7 +101,21 @@ The progress panel shows how many files are transferring together and follows on
 
 ## Recovery
 
-Under **Sync settings → Version vault**, choose unlimited history or keep the most recent 1–1,000 eligible verified runs for this pair. Confirm the policy when saving and before syncing. After a successful sync with changes, FylSync checks older recovery folders against their recorded inventory and contents before moving eligible ones to **Mac Trash**. Older builds’ folders, interrupted runs and unrecognized or modified data can remain. This limit counts runs, not bytes. Check Trash and your independent backup before deciding when to empty it. The transfer cache is separate.
+Choose a mode for each pair on this Mac when creating it or under **Sync settings → Version vault**.
+
+| Mode | What stays after a verified sync |
+| --- | --- |
+| **Off** | No new recovery copies. Existing history stays available and automatic cleanup of older versions pauses. Keep an independent backup. |
+| **Protect destructive changes** | Previous contents of files FylSync replaced or deleted. New files and simple renames use temporary space only. This is the default for new pairs. |
+| **Full history** | Originals involved in the selected changes, including new files and renames. Pairs saved before 0.7.1 retain this behavior and their previous limits. |
+
+All modes stage originals before changes. FylSync releases temporary copies only after verifying the sync and saving its history. A stopped or interrupted sync can leave recovery files for manual inspection. **Off** still needs temporary disk space.
+
+**Location.** By default the vault is under `~/Library/Application Support/FylSync/Recovery/`. Choose a dedicated private folder outside your synced folders to keep copies under `FylSync Vault/` there instead. Keep the disk connected, even with history off. FylSync checks the chosen folder’s identity. If you change locations, previous copies stay where they are. Select the previous folder again to browse them. Partial Drive downloads use the selected staging disk. Upload session credentials stay in the local transfer cache.
+
+**Space and limits.** The disk estimate includes interrupted runs and journals. APFS clones can share blocks. The verified size counts the contents of saved files. Set any combination of verified runs (1–1,000), age (1–36,500 days) and size in decimal GB. Leave fields blank for unlimited. Each run is one set of versions. After a successful sync, FylSync moves whole verified runs over the limits to Trash, oldest first. Even the latest run can go to Trash if it alone exceeds the size limit. This policy covers verified contents at the current location. Temporary space, transfer caches and unverified copies can exceed the limit.
+
+**Clear Vault** in **Show Version Vault** moves all verified runs for this pair at the selected location to Trash after confirmation, including results hidden by search or filters. FylSync rechecks each run before moving it. Modified, unrecognized and interrupted runs stay available for inspection in Finder. Your working folders and comparison history stay intact. Review Trash before emptying it to reclaim space.
 
 ### Restore a file
 
@@ -115,7 +129,7 @@ The browser lists versions from completed runs with intact records. FylSync chec
 
 ### Inspect a run manually
 
-The per-pair vault is under `~/Library/Application Support/FylSync/Recovery/`. Each run has a folder with a time and unique identifier. **Local** and **Remote** contain the files as they existed before that run, under their original relative paths. Remote always means the right side, even for two local folders. Review.json records the intended operations and the run status. A checkpoint counts confirmed operations. Parallel tasks can finish in a different order. A stopped run can include zero-based confirmedIndices identifying the completed steps. Other writes may also have reached the destination.
+The default per-pair vault is under `~/Library/Application Support/FylSync/Recovery/`. Each run has a folder with a time and unique identifier. **Local** and **Remote** contain the files as they existed before that run, under their original relative paths. Remote always means the right side, even for two local folders. Review.json records the intended operations and the run status. A checkpoint counts confirmed operations. Parallel tasks can finish in a different order. A stopped run can include zero-based confirmedIndices identifying the completed steps. Other writes may also have reached the destination.
 
 If a run fails, is cancelled or loses power, **stop both clients**. Some operations can already have succeeded. Copy the relevant vault folder and both working folders to an independent safe location. Inspect the file versions and compare their contents. Restore the desired file by copying it out under a new name, then compare and review both folders again. Never remove an unexpected hidden .fylsync-tmp- file before inspecting it. It can contain the displaced original. Finder’s Command-Shift-Period shows hidden files. Move that item outside the pair for inspection before rescanning.
 
@@ -136,7 +150,7 @@ The included FylSync-Source.zip contains the entire adapted project, original up
 ./Scripts/package.sh
 ```
 
-Run `App/Tests/test-model.sh` for controller tests using disposable files and separate processes holding read, write, directory and event-only handles. Run `Tests/Parallel/check.sh` to exercise parallel Drive uploads and downloads with synthetic data, forced rate limiting, cancellation and corrupted media. Run `App/Tests/test-folders.sh` for the isolated Drive folder browser and migration tests. Run `App/Tests/test-layout.sh` to render sample screens in both themes. The offline checks create and detach a disposable APFS disk image and start a private loopback HTTP fixture using Python 3 from the developer tools. The optional `./Scripts/check.sh --large` generates 2,200 synthetic files totaling 13.52 GB, including one file over 4 GiB. It checks both the destination and recovery contents, then changes one file and checks the comparison. It requires at least 42 GiB free on the test volume. For a focused restore check, run `Tests/test-restore.sh --large`. This interrupts a local restore at 256 MiB and verifies a fresh retry by SHA-256. The large suite also runs interrupted uploads and downloads on a 1 GiB file against a local HTTP server. For a 4 GiB network fixture and restarts at 3 GiB, run `FYLSYNC_WIDE_TRANSFER=1 Tests/Streaming/check.sh` with at least 80 GiB free. The test runner cleans up its temporary directories. The scripted offline suites use no Google accounts. The interactive diagnostics do make real changes when you approve them. The checks include C++ sanitizers, two client histories, filesystem failures, a deliberately damaged backup, cancellation, lost API replies and UI controller behavior.
+Use `FYLSYNC_SCALE_OFF=1 Scripts/test-scale.sh --large` to verify large transfers and cleanup with the vault off. Run `App/Tests/test-model.sh` for controller tests using disposable files and separate processes holding read, write, directory and event-only handles. Run `Tests/Parallel/check.sh` to exercise parallel Drive uploads and downloads with synthetic data, forced rate limiting, cancellation and corrupted media. Run `App/Tests/test-folders.sh` for the isolated Drive folder browser and migration tests. Run `App/Tests/test-layout.sh` to render sample screens in both themes. The offline checks create and detach a disposable APFS disk image and start a private loopback HTTP fixture using Python 3 from the developer tools. The optional `./Scripts/check.sh --large` generates 2,200 synthetic files totaling 13.52 GB, including one file over 4 GiB. It checks both the destination and recovery contents, then changes one file and checks the comparison. It requires at least 42 GiB free on the test volume. For a focused restore check, run `Tests/test-restore.sh --large`. This interrupts a local restore at 256 MiB and verifies a fresh retry by SHA-256. The large suite also runs interrupted uploads and downloads on a 1 GiB file against a local HTTP server. For a 4 GiB network fixture and restarts at 3 GiB, run `FYLSYNC_WIDE_TRANSFER=1 Tests/Streaming/check.sh` with at least 80 GiB free. The test runner cleans up its temporary directories. The scripted offline suites use no Google accounts. The interactive diagnostics do make real changes when you approve them. The checks include C++ sanitizers, two client histories, filesystem failures, a deliberately damaged backup, cancellation, lost API replies and UI controller behavior.
 
 The optional `./Scripts/check-discovery.sh` reads Google’s public Drive API schema over HTTPS with no key, login or file requests. It validates the method, field and upload path definitions. It cannot validate OAuth or write permissions.
 

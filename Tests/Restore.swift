@@ -28,7 +28,7 @@ private func rejects(_ label: String, _ operation: () throws -> Void) throws {
         let src = a.appendingPathComponent(rel), peer = b.appendingPathComponent(rel)
         try makePrivate(src.deletingLastPathComponent())
         try makePrivate(b)
-        let job = Job(name: "Pair", local: a.path, remote: b.path, isDrive: false)
+        let job = Job(name: "Pair", local: a.path, remote: b.path, isDrive: false, settings: SyncSettings(vaultMode: .full))
         func catalog() throws -> VaultCatalog { try SyncService.vaultContents(job,progress:silent,cancelled:live) }
         @discardableResult func sync() throws -> URL {
             let plan = try SyncService.compare(job,progress:silent,cancelled:live)
