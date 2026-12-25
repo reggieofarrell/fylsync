@@ -1,0 +1,33 @@
+:root{color-scheme:light dark;--bg:#fafbff;--panel:#fff;--ink:#14213a;--muted:#465676;--link:#244ec6;--line:#dce2ef;--blue:#ebf0ff}
+@media(prefers-color-scheme:dark){:root{--bg:#12151c;--panel:#1a202c;--ink:#f2f5ff;--muted:#bac5de;--link:#9bb8ff;--line:#364156;--blue:#1c2948}}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:0 6vw;max-width:1120px;background:var(--bg);color:var(--ink);font:17px/1.62 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+a{color:var(--link);text-underline-offset:.2em}
+header,footer,nav,.brand{display:flex;align-items:center;gap:1.25rem;flex-wrap:wrap}
+header,footer{justify-content:space-between;padding:1.45rem 0;font-size:.93rem}
+header{border-bottom:1px solid var(--line)}
+.brand{gap:10px;font-size:1.25rem;font-weight:740;letter-spacing:-.04em;text-decoration:none;color:var(--ink)}
+nav a{text-decoration:none} nav a:hover,nav a[aria-current]{text-decoration:underline}
+main{max-width:730px;margin:clamp(2rem,6vw,5rem) auto}
+h1,h2{line-height:1.12;text-wrap:balance;letter-spacing:-.04em}
+h1{font-size:clamp(2.4rem,6vw,4.1rem);margin:.35em 0}
+h2{font-size:1.4rem;margin:1.65em 0 .45em}
+p{margin:.55em 0 1em;color:var(--muted)}
+strong{color:var(--ink)}
+.kicker{color:var(--link);font-weight:650;font-size:.94rem}
+.lead{font-size:1.24rem;line-height:1.5}
+.steps{background:var(--panel);border:1px solid var(--line);border-radius:19px;padding:.5rem 1.5rem;margin:2.3rem 0}
+.steps li{padding:.8rem .25rem}
+.steps li::marker{color:var(--link);font-weight:bold}
+.steps ol{padding-left:1.15rem;margin:.5rem 0}
+code{overflow-wrap:anywhere;font-size:.9em}
+footer{color:var(--muted);border-top:1px solid var(--line);margin-bottom:1.5rem}
+@media(max-width:530px){header,footer{gap:.85rem}body{font-size:16px}nav{gap:.9rem}}
+main.home{max-width:none}
+.hero{display:grid;grid-template-columns:5fr 6fr;gap:5%;align-items:center}
+.hero h1{font-size:clamp(2.4rem,4.9vw,3.6rem)}
+.hero img{width:100%;height:auto;display:block;border:1px solid var(--line);border-radius:15px;box-shadow:0 16px 48px #182b601c}
+.hero a{font-weight:600}
+.details{max-width:730px;margin:4rem auto 0}
+.steps{margin:1.1rem 0 2.2rem}
+@media(max-width:820px){.hero{grid-template-columns:1fr;gap:2rem}.details{margin-top:2rem}}
