@@ -6,12 +6,12 @@
 <title>Manual folder sync for Mac · FylSync</title>
 <meta name="description" content="Compare local folders or sync with Google Drive. Review changes and resolve conflicts before you sync.">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=install">
 </head>
 <body>
 <header>
 <a href="index.html" class="brand"><img width="34" height="34" src="icon.svg" alt="">FylSync</a>
-<nav aria-label="Main"><a href="index.html" aria-current="page">Overview</a><a href="privacy.html">Privacy policy</a><a href="terms.html">Terms of use</a></nav>
+<nav aria-label="Main"><a href="#install">Install</a><a href="#drive">Google Drive</a><a href="privacy.html">Privacy policy</a><a href="terms.html">Terms of use</a></nav>
 </header>
 <main class="home">
 
@@ -20,24 +20,69 @@
 <p class="kicker">FylSync for macOS 15 and later</p>
 <h1>See what changed before you sync.</h1>
 <p class="lead">FylSync compares two folders on your Mac or pairs one with Google Drive. Choose which files to copy, move, replace or delete.</p>
-<p><a class="download" href="https://github.com/reggieofarrell/fylsync/releases/latest">Download for Mac</a></p>
-<p class="build">Free, open-source preview for Apple silicon and Intel. This build is ad hoc signed. macOS may block it because it lacks Apple notarization. <a href="https://github.com/reggieofarrell/fylsync#source-and-tests">Build from source</a></p>
-<a href="#drive">How Google Drive access works ↓</a>
+<div class="actions">
+<a class="download" href="https://github.com/reggieofarrell/fylsync/releases/download/v0.9.0/FylSync-0.9.0.dmg"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Download for Mac</a>
+<a href="#install">How to install</a>
+</div>
+<p class="build"><a href="https://github.com/reggieofarrell/fylsync/releases/tag/v0.9.0">Free preview 0.9.0</a> · Apple silicon and Intel</p>
+<p class="build">No Apple notarization. <a href="#first-open">Blocked by macOS?</a></p>
 </div>
 <img src="comparison.png" width="1528" height="1110" alt="Sample FylSync comparison with a conflict set to Keep both, an upload, a replacement and a move.">
 </section>
 <div class="details">
-<h2>Hand off a project</h2>
+<section aria-labelledby="install">
+<h2 id="install">Install FylSync on your Mac</h2>
+<p>Use the same download for Apple silicon and Intel Macs running macOS 15 or later. You don’t need a GitHub account.</p>
 <div class="steps"><ol>
-<li><strong>Pair your folders.</strong> Each collaborator chooses a local working folder and the same shared folder in Drive.</li>
-<li><strong>Compare the files.</strong> Check the direction of each change. If you both edited the same file, you can keep both versions.</li>
-<li><strong>Sync when ready.</strong> Confirm the selected changes, wait for the transfer to finish, then tell your collaborator it’s their turn.</li>
+<li><strong>Download the disk image.</strong> Click <a href="https://github.com/reggieofarrell/fylsync/releases/download/v0.9.0/FylSync-0.9.0.dmg">Download for Mac</a>. Look for <code>FylSync-0.9.0.dmg</code> in Downloads.
+<details>
+<summary>Check the download before opening it</summary>
+<p>Open Terminal and run this command if you saved the file in Downloads with its original name.</p>
+<code class="command">shasum -a 256 ~/Downloads/FylSync-0.9.0.dmg</code>
+<p>The first 64 characters should match this <a href="https://github.com/reggieofarrell/fylsync/releases/download/v0.9.0/SHA256SUMS">published SHA-256 checksum</a>.</p>
+<code class="command">76895c80df02414cd4e6b1736c4a728567bf3bc150188c11c7242ee0e6ac150d</code>
+<p>If they differ, don’t open the file. A match confirms you have the published file. It can’t tell you whether the app is safe.</p>
+</details></li>
+<li><strong>Drag FylSync into Applications.</strong> Quit any running copy first. Double-click the DMG, then drag the FylSync icon onto the Applications folder in the window.</li>
+<li><strong>Open FylSync.</strong> Eject the disk image in Finder. Open Applications and double-click FylSync.</li>
 </ol></div>
-<h2 id="drive">How Google Drive access works</h2>
-<p>FylSync guides each collaborator through <a href="https://support.google.com/cloud/answer/15544987">Google Personal mode</a> setup using their own Google account. Create a Desktop app client, import its JSON, enable the Drive API and sign in. Connect additional accounts separately and choose which one to use for each folder pair. Share the project folder with your collaborators and keep your client file private.</p>
-<p>Connecting Google Drive is optional. To sync files that already exist in a shared folder, FylSync requests permission to see, edit, create and delete <strong>all files in your Google Drive</strong>. The permission covers your whole account, even when you select a single folder.</p>
-<p>Files travel directly between your Mac and Google. You can also use two local folders without signing in. Read the <a href="privacy.html">privacy policy</a> for details about account access, local storage and disconnecting.</p>
-<h2>Restore an earlier version</h2>
+<aside class="first-open" aria-labelledby="first-open">
+<h3 id="first-open">If macOS can’t verify FylSync</h3>
+<p>Apple hasn’t notarized this preview. If you trust the source and have checked the download, you can allow this copy of FylSync to open.</p>
+<ol>
+<li>Dismiss the warning. Open <strong>System Settings → Privacy &amp; Security</strong>.</li>
+<li>Scroll to <strong>Security</strong>. Find FylSync and click <strong>Open Anyway</strong>. This option appears for about an hour after you try to open the app.</li>
+<li>Confirm <strong>Open</strong> and authenticate if prompted.</li>
+</ol>
+<p><strong>Stop if macOS reports malware or a damaged app.</strong> Keep your Mac’s security protections on. <a href="https://support.apple.com/en-us/102445">Read Apple’s guidance</a> or <a href="https://github.com/reggieofarrell/fylsync#source-and-tests">build from source</a>.</p>
+</aside>
+</section>
+
+<section aria-labelledby="drive">
+<h2 id="drive">Connect Google Drive</h2>
+<p>For two local folders, choose <strong>New Folder Pair → Another folder</strong>. You can skip Google setup.</p>
+<p>For a shared Drive project, each collaborator opens <strong>Google Drive</strong> in the sidebar and follows the setup wizard with their own Google account.</p>
+<div class="steps"><ol>
+<li><strong>Create a client.</strong> Choose <strong>Open Personal mode</strong>, create a Google Cloud project and select <strong>Desktop app</strong>. Download the JSON file.</li>
+<li><strong>Import the file.</strong> In FylSync, choose <strong>I have the JSON → Choose Desktop JSON…</strong>. Keep the file private and outside your synced folders.</li>
+<li><strong>Enable the Drive API.</strong> Open the API page from the wizard, check the project and click <strong>Enable</strong>. Return to FylSync.</li>
+<li><strong>Sign in with Google.</strong> Use the account that created the client. Review the permissions before you grant access.</li>
+</ol></div>
+<p>To sync existing files in a shared folder, FylSync requests permission to see, edit, create and delete <strong>all files in your Google Drive</strong>. The permission covers your whole account, even when you select a single folder.</p>
+<p>Files travel directly between your Mac and Google. You can add more accounts and choose one per folder pair. Read the <a href="privacy.html">privacy policy</a> for details about account access, local storage and disconnecting.</p>
+<p><a href="https://github.com/reggieofarrell/fylsync/blob/main/Drive/SETUP.md">Detailed Drive setup guide</a> · <a href="https://support.google.com/cloud/answer/15544987">Google Personal mode</a></p>
+</section>
+
+<h2 id="collaborate">Hand off a project</h2>
+<div class="steps"><ol>
+<li><strong>Share the project folder.</strong> Give your collaborator Editor access in Drive. Back up both copies before your first sync.</li>
+<li><strong>Pair the folders.</strong> Choose <strong>New Folder Pair → Google Drive</strong>. Select your local folder, Google account and the shared Drive folder. For a first download, use an empty local folder.</li>
+<li><strong>Review and sync.</strong> Close the project and click <strong>Compare</strong>. Check the direction of each change, especially replacements and deletions. Click <strong>Sync</strong> when ready.</li>
+</ol></div>
+<p>Only one person should edit or sync at a time. Wait for the sync to finish before handing off. The next person should sync before opening the project.</p>
+<h2>Keep FylSync up to date</h2>
+<p>FylSync checks for updates once a day while open. Choose <strong>FylSync → Check for Updates…</strong> to check now. Download the DMG from the <a href="https://github.com/reggieofarrell/fylsync/releases/latest">latest release</a>, quit FylSync and replace the app in Applications.</p>
+<h2>Restore an earlier file version</h2>
 <p>Version Vault can keep copies of replaced and deleted files, save full history or turn off for individual folder pairs. Restore a copy and compare again before syncing it to Drive. Keep an independent backup, especially while trying this preview.</p>
 </div>
 </main>

@@ -16,9 +16,24 @@ p{margin:.55em 0 1em;color:var(--muted)}
 strong{color:var(--ink)}
 .kicker{color:var(--link);font-weight:650;font-size:.94rem}
 .lead{font-size:1.24rem;line-height:1.5}
-.download{display:inline-block;border-radius:10px;background:var(--link);color:var(--bg);font-weight:650;padding:.65rem 1.2rem;text-decoration:none}
+.actions{display:flex;align-items:center;flex-wrap:wrap;gap:.75rem 1.15rem;margin:1.6rem 0 .85rem}
+.download{display:inline-flex;align-items:center;gap:.5rem;border-radius:10px;background:var(--link);color:var(--bg);font-weight:650;padding:.65rem 1.2rem;text-decoration:none}
 .download:hover{text-decoration:underline}
-.build{font-size:.92rem}
+.build{font-size:.92rem;margin:.3rem 0}
+[id]{scroll-margin-top:1.5rem}
+.home .details h2{margin-top:2.4rem;font-size:clamp(1.6rem,3vw,2rem)}
+.home .steps{margin-bottom:1.35rem}
+.home .steps li,.first-open li{color:var(--muted)}
+.first-open{background:var(--blue);border-radius:18px;padding:1.35rem 1.75rem}
+.first-open h3{margin:0;font-size:1.23rem;letter-spacing:-.025em}
+.first-open ol{padding-left:1.35rem}
+.first-open li+li{margin-top:.5rem}
+.first-open p:last-child,details p:last-child{margin-bottom:0}
+details{margin-top:.55rem}
+summary{cursor:pointer;color:var(--link);font-weight:600}
+summary:hover{text-decoration:underline}
+.command{display:block;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:.65rem .85rem;color:var(--ink);user-select:all}
+@media(max-width:530px){.home .steps,.first-open{padding:1rem 1.15rem}.home .steps li{padding:.5rem 0}.home .steps ol{margin:0}.home .actions{gap:.75rem 1rem}header nav{font-size:.875rem}}
 .steps{background:var(--panel);border:1px solid var(--line);border-radius:19px;padding:.5rem 1.5rem;margin:2.3rem 0}
 .steps li{padding:.8rem .25rem}
 .steps li::marker{color:var(--link);font-weight:bold}
@@ -26,6 +41,7 @@ strong{color:var(--ink)}
 code{overflow-wrap:anywhere;font-size:.9em}
 footer{color:var(--muted);border-top:1px solid var(--line);margin-bottom:1.5rem}
 @media(max-width:530px){header,footer{gap:.85rem}body{font-size:16px}nav{gap:.9rem}}
+@media(max-width:385px){header nav{display:grid;grid-template-columns:auto auto;gap:.6rem 1.6rem}}
 main.home{max-width:none}
 .hero{display:grid;grid-template-columns:5fr 6fr;gap:5%;align-items:center}
 .hero h1{font-size:clamp(2.4rem,4.9vw,3.6rem)}
