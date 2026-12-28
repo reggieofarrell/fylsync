@@ -163,13 +163,20 @@ struct LayoutTests {
         _ = try capture(PairSettingsView(model:model, job:job, section:.comparison), "comparison-drive")
         let scanStats = ScanStats(side:.right, file:"Recordings/Live : Set/Session.wav", files:74635, bytes:1798348824576,
                                   cached:42121, matched:6000, checked:11021, toCheck:26514, read:185992000000,
-                                  toRead:400000000000, rate:870900000, filesPerSecond:3100, remaining:246)
+                                  toRead:400000000000, rate:870900000, filesPerSecond:3100, remaining:246, stage:.hashing, fraction:0.51)
         let progressModel = FylSyncModel(demo:true)
         progressModel.select(DemoLibrary.jobs[1].id)
         _ = try capture(ComparisonReadout(stats:scanStats, job:local).frame(width:580), "comparing")
         let listing = WorkStatus(operation:"Comparing folders", detail:"Checking this Mac",
-                                 scan:ScanStats(file:"Recordings/Mix.wav", files:2500, bytes:42500000000, filesPerSecond:4200))
+                                 scan:ScanStats(file:"Recordings/Mix.wav", files:2500, bytes:42500000000, filesPerSecond:4200, stage:.listing))
         _ = try capture(WorkProgress(model:progressModel,status:listing).frame(width:700,height:360), "listing")
+        let estimated = ScanStats(side:.right, file:"Sessions/Album/Audio Files/Recording 01.wav",
+                                  files:92000, bytes:1100000000000, filesPerSecond:4200,
+                                  stage:.listing, fraction:0.48, expectedFiles:144000, listingRemaining:12.4)
+        _ = try capture(ComparisonReadout(stats:estimated, job:local).frame(width:580), "estimated")
+        let planning = ScanStats(files:144000, bytes:2500000000000, cached:24000, matched:120000,
+                                 stage:.comparing, fraction:0.97, compared:66000, paths:72000)
+        _ = try capture(ComparisonReadout(stats:planning, job:local).frame(width:580), "planning")
         _ = try capture(PairSettingsView(model:model, job:local, section:.exclusions), "local-filters")
         _ = try capture(PairSettingsView(model:model, job: custom, section:.vault), "retention")
         custom.settings.vaultMode = .off

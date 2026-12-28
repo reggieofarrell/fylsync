@@ -25,6 +25,8 @@ struct ModelTests {
 
     static func preview(_ model: FylSyncModel) async throws -> Plan {
         model.compare()
+        try check(model.work?.scan?.stage == .preparing && model.work?.scan?.fraction == nil,
+                  "comparison starts with an indeterminate bar")
         try check(model.busy && !model.canApply, "only one operation can run at a time")
         try await settle(model)
         guard let plan = model.plan else { throw FylSyncError(model.error ?? "Comparison failed") }

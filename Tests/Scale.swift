@@ -100,6 +100,9 @@ import Darwin
             scanning:{ if let sample = $0 { cold.append(sample) } })
         let elapsed = Date().timeIntervalSince(coldStart)
         try require(cold.last?.read == count && cold.last?.toRead == count && cold.last?.files == n, "cold bytes")
+        try require(cold.last?.stage == .complete && cold.last?.fraction == 1 &&
+                    cold.dropLast().allSatisfy { ($0.fraction ?? 0) < 1 } &&
+                    cold.contains { $0.stage == .comparing && $0.compared == n }, "comparison stage totals")
         if bigFile {
             try require(cold.contains { $0.read > 0 && $0.read < $0.toRead && $0.rate > 0 &&
                 ($0.remaining ?? 0) > 0 && !$0.file.isEmpty }, "active progress and estimated time")
@@ -166,6 +169,13 @@ import Darwin
         })
         try require(fast.fastMatches.count == paths.count && fast.changes.isEmpty && last?.read == 0 &&
                     last?.bytes == 2 * bytes && last?.files == 2 * paths.count, "fast mirrored set")
+        var repeatStats = [ScanStats]()
+        _ = try SyncService.compare(pair, progress:{_,_,_ in}, cancelled:{false}, scanning:{
+            if let value = $0 { repeatStats.append(value) }
+        })
+        try require(repeatStats.first?.expectedFiles == 2 * paths.count &&
+                    repeatStats.contains { $0.stage == .listing && $0.files == paths.count && ($0.fraction ?? 0) > 0 } &&
+                    repeatStats.last?.fraction == 1 && repeatStats.last?.read == 0, "Fast progress without hashing")
         report("PASS – Fast matched \(paths.count) existing pairs, \(2 * bytes) bytes across both folders, zero content bytes read in \(String(format: "%.2f", Date().timeIntervalSince(start))) s")
     }
     static func main() {

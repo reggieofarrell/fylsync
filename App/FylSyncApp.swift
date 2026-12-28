@@ -445,18 +445,63 @@ struct WorkProgress: View {
 struct ComparisonReadout: View {
     let stats: ScanStats
     let job: Job
+    private var stage: String {
+        switch stats.stage {
+        case .preparing: return "Opening folders…"
+        case .listing: return "Scanning folders"
+        case .hashing: return "Calculating checksums"
+        case .checking: return "Checking file information"
+        case .comparing: return "Comparing paths"
+        case .finishing: return stats.verifying ? "Saving sync history" : "Preparing results"
+        case .complete: return stats.verifying ? "Verification complete" : "Comparison complete"
+        }
+    }
+
     var body: some View {
         let speed = TransferStats(bytesPerSecond: stats.rate, remainingSeconds: stats.remaining)
         let side = stats.side == .left ? job.leftTitle : job.rightTitle
         VStack(spacing: 12) {
             HStack {
-                Text(stats.verifying ? "Verifying folders" : job.comparisonMode.title).fontWeight(.medium)
+                Text(stage).fontWeight(.medium)
+                if stats.stage != .complete {
+                    Text(stats.verifying ? "· Verification" : "· " + job.comparisonMode.title).foregroundStyle(.secondary)
+                }
                 Spacer()
-                Text("\(stats.files) files scanned · \(fileSize(stats.bytes))").monospacedDigit()
+                if stats.stage == .complete {
+                    Text("100%")
+                } else if let fraction = stats.fraction {
+                    Text("Est. \(Int(fraction * 100))% overall").monospacedDigit()
+                } else {
+                    Text("Estimating…").foregroundStyle(.secondary)
+                }
+            }
+            ProgressView(value: stats.fraction, total: 1)
+                .progressViewStyle(.linear).tint(Color.inkBlue)
+                .accessibilityLabel(stage)
+            HStack {
+                if let total = stats.expectedFiles {
+                    Text("\(stats.files) of about \(total) files scanned")
+                } else {
+                    Text("\(stats.files) files scanned")
+                }
+                Spacer()
+                Text(fileSize(stats.bytes))
+            }.monospacedDigit()
+            if stats.stage == .listing {
+                HStack {
+                    Text("\(Int(stats.filesPerSecond)) files/s")
+                    Spacer()
+                    if let seconds = stats.listingRemaining {
+                        let eta = TransferStats(remainingSeconds: seconds)
+                        Text("About \(eta.remainingLabel) left to scan")
+                    } else if stats.expectedFiles == nil {
+                        Text("Counting files…")
+                    }
+                }.foregroundStyle(.secondary).monospacedDigit()
+            } else if stats.stage == .comparing {
+                Text("\(stats.compared) of \(stats.paths) paths compared").monospacedDigit()
             }
             if stats.hashing {
-                ProgressView(value: Double(min(stats.read, stats.toRead)), total: Double(max(1, stats.toRead)))
-                    .tint(Color.inkBlue)
                 HStack {
                     Text("Read \(fileSize(stats.read)) of \(fileSize(stats.toRead))")
                     Spacer()
@@ -464,20 +509,24 @@ struct ComparisonReadout: View {
                     Spacer()
                     Text(stats.remaining == nil ? "Estimating…" : "\(speed.remainingLabel) left to hash")
                 }.monospacedDigit()
-            } else {
-                ProgressView().controlSize(.small)
-                Text("Scanning · \(Int(stats.filesPerSecond)) files/s").monospacedDigit()
+                ProgressView(value: Double(min(stats.read, stats.toRead)), total: Double(max(1, stats.toRead)))
+                    .progressViewStyle(.linear).controlSize(.small)
+                    .accessibilityLabel("Checksum bytes read")
             }
-            HStack {
-                Text(side).fontWeight(.medium)
-                Text(finderPath(stats.file)).truncationMode(.middle).lineLimit(1).help(finderPath(stats.file))
-                Spacer(minLength: 0)
+            if !stats.file.isEmpty && (stats.stage == .listing || stats.stage == .hashing) {
+                HStack {
+                    Text(side).fontWeight(.medium)
+                    Text(finderPath(stats.file)).truncationMode(.middle).lineLimit(1).help(finderPath(stats.file))
+                    Spacer(minLength: 0)
+                }
             }
-            HStack {
-                if stats.toCheck > 0 { Text("\(stats.checked) of \(stats.toCheck) hashed") }
-                if stats.cached > 0 { Text("\(stats.cached) cached") }
-                if stats.matched > 0 { Text("\(stats.matched / 2) metadata matches") }
-            }.font(.callout).foregroundStyle(.secondary)
+            if stats.toCheck > 0 || stats.cached > 0 || stats.matched > 0 {
+                HStack {
+                    if stats.toCheck > 0 { Text("\(stats.checked) of \(stats.toCheck) hashed") }
+                    if stats.cached > 0 { Text("\(stats.cached) cached") }
+                    if stats.matched > 0 { Text("\(stats.matched / 2) metadata matches") }
+                }.font(.callout).foregroundStyle(.secondary)
+            }
         }
         .padding(16).fylsyncPanel()
     }

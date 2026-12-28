@@ -309,8 +309,21 @@ import Foundation
         var strict = filtered
         strict.settings.comparison = .full
         let startReads = fake.mediaRequests
-        var measured: ScanStats?
-        let strictPreview = try session(strict, scanning: { if let s = $0 { measured = s } }).compare()
+        var samples = [ScanStats]()
+        let strictPreview = try session(strict, scanning: { if let s = $0 { samples.append(s) } }).compare()
+        let measured = samples.last
+        let fractions = samples.compactMap { $0.fraction }
+        try check(fractions == fractions.sorted() && fractions.last == 1 &&
+                  fractions.dropLast().allSatisfy { $0 < 1 } && samples.first?.expectedFiles != nil &&
+                  measured?.stage == .complete && measured?.files == samples.first?.expectedFiles,
+                  "parallel Drive discovery, fallback hashing and comparison share one progress bar")
+        // The three local counterparts are read before the remote issues are
+        // known. Count the work, but keep those paths out of the plan.
+        let protectedCopies = ["Notes", "Folder/Bad", "same"]
+        try check(Set(strictPreview.issues.map(\.path)) == Set(protectedCopies) &&
+                  protectedCopies.allSatisfy { strictPreview.local[$0] == nil } &&
+                  measured?.files == strictPreview.leftCount + strictPreview.rightCount + protectedCopies.count,
+                  "scanned files include three local counterparts of skipped Drive items")
         let localBytes = strictPreview.local.values.reduce(Int64(0)) { $0 + $1.size }
         try check((measured?.read ?? 0) > localBytes && measured?.read == measured?.toRead,
                   "progress accounts for streamed Drive hashes")

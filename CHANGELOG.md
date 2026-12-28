@@ -2,6 +2,11 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.9.7 — 2026-12-28 (build 22)
+
+- Follow the comparison from opening folders through preparing results with a linear progress bar, including Fast comparisons that read no file contents.
+- Estimate the number of files and time left to scan using previous counts for the pair and current scan speed. Show checksum bytes and paths compared separately. Only successful comparisons and verifications update the saved counts.
+
 ## 0.9.6 — 2026-12-28 (build 21)
 
 - Choose a comparison method for each pair in **Sync Settings → Comparison**. Cached checksums is the default. Fast lets two local folders match by size and modification time. Full content rereads local files and refreshes the cache.

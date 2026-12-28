@@ -427,6 +427,7 @@ final class FylSyncModel: ObservableObject {
         if save(next) {
             try? FileManager.default.removeItem(at: cacheURL(job))
             _ = unlink(ChecksumCache.url(job.id, in: SyncService.home).path)
+            _ = unlink(ScanHistory.url(job.id, in: SyncService.home).path)
             select(next.pairs.first?.id)
         }
     }
@@ -608,7 +609,7 @@ final class FylSyncModel: ObservableObject {
             } catch { self.error = error.localizedDescription }
             return
         }
-        run("Comparing folders", detail: "Reading file information…") { progress, cancelled, _, scanning in
+        run("Comparing folders", detail: "Reading file information…", comparing: true) { progress, cancelled, _, scanning in
             try SyncService.compare(job, progress: progress, cancelled: cancelled, scanning: scanning)
         } finish: { result, stopped in
             switch result {
@@ -782,14 +783,14 @@ final class FylSyncModel: ObservableObject {
     }
 
     private typealias StatisticsCallback = (TransferStats) -> Void
-    private func run<Value>(_ operation: String, detail: String,
+    private func run<Value>(_ operation: String, detail: String, comparing: Bool = false,
                             execute: @escaping (@escaping Report, @escaping Cancelled, @escaping StatisticsCallback, @escaping ScanCallback) throws -> Value,
                             finish: @escaping @MainActor (Result<Value, Error>, Bool) -> Void) {
         let token = WorkerToken()
         let operationAccount = sheet == .drive ? managedID : job?.driveAccountID
         worker = token
         runWarning = nil
-        work = WorkStatus(operation: operation, detail: detail)
+        work = WorkStatus(operation: operation, detail: detail, scan: comparing ? ScanStats() : nil)
         queue.async { [self] in
             let report: Report = { [self] message, done, total in
                 if token.shouldReport() {
@@ -810,6 +811,7 @@ final class FylSyncModel: ObservableObject {
                 }
             }
             let scanning: ScanCallback = { [self] update in
+                if comparing && update == nil { return }
                 DispatchQueue.main.async { [self] in
                     guard worker === token, !token.cancelled() else { return }
                     work?.scan = update

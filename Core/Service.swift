@@ -432,15 +432,22 @@ struct Session {
         guard files.values.allSatisfy({ isHash($0.digest) && !$0.token.isEmpty && $0.size >= 0 }) else {
             throw FylSyncError("Invalid or incomplete file metadata in \(title).")
         }
+        inventory.meter?.listed(inventory.side)
         return files
     }
+
+    private func scanMeter(verifying: Bool = false) -> ScanMeter {
+        let history = try? ScanHistory(job, left: a.identity, right: b.identity, in: storage)
+        return ScanMeter(verifying: verifying, history: history, report: scanning)
+    }
+
     private func scanResults(history: [String:String], fastHistory: [String:FastMatch],
-                             force: Set<String> = [], metadataOnly: Bool = false, verifying: Bool = false)
+                             force: Set<String> = [], meter: ScanMeter?, verifying: Bool = false)
         throws -> (left: [String:Stamp], right: [String:Stamp], report: CompatibilityReport,
                    protected: ProtectedPaths, matched: [String:FastMatch]) {
+        let metadataOnly = meter == nil
         let l = ScanInventory(.left, metadataOnly: metadataOnly, progress: progress)
         let r = ScanInventory(.right, metadataOnly: metadataOnly, progress: progress)
-        let meter = ScanMeter(verifying: verifying, report: scanning)
         let useCache = !metadataOnly && job.comparisonMode != .full
         let cache = useCache ? ChecksumCache.load(job.id, left: a.identity, right: b.identity, in: storage) : nil
         if !metadataOnly {
@@ -450,7 +457,8 @@ struct Session {
             r.cached = cache?.right ?? [:]
             for path in force { l.cached[path] = nil; r.cached[path] = nil }
         }
-        defer { if !metadataOnly { scanning(nil) } }
+        meter?.start(expectHashing: job.comparisonMode == .full ||
+            (job.comparisonMode == .cached && cache == nil), baselineCount: history.count + fastHistory.count)
         var (left, right) = try scanPair(l, r, verifying: verifying)
         try checkpoint()
         var matched = [String:FastMatch]()
@@ -476,7 +484,7 @@ struct Session {
         if !metadataOnly {
             try (a as? Disk)?.checkRoot()
             try (b as? Disk)?.checkRoot()
-            meter.finish()
+            meter?.checking()
             guard left.values.allSatisfy({ isHash($0.digest) }), right.values.allSatisfy({ isHash($0.digest) }) else {
                 throw FylSyncError("Invalid comparison checksum. Compare again.")
             }
@@ -508,7 +516,7 @@ struct Session {
         try validatePair()
         let base = try baseline()
         _ = try pending(base)
-        return try scanResults(history: history(base), fastHistory: fastHistory(base), metadataOnly: true).report
+        return try scanResults(history: history(base), fastHistory: fastHistory(base), meter: nil).report
     }
 
     private func validatePair() throws {
@@ -530,7 +538,10 @@ struct Session {
         let stopped = try pending(base)
         let quick = fastHistory(base)
         let force = uncertain.union(stopped?.before.keys.map { $0 } ?? [])
-        let (left, right, report, protected, matched) = try scanResults(history: previous, fastHistory: quick, force: force)
+        let meter = scanMeter()
+        defer { scanning(nil) }
+        let (left, right, report, protected, matched) = try scanResults(history: previous, fastHistory: quick,
+                                                                       force: force, meter: meter)
         var old = previous.filter { !protected.contains($0.key) }
         // An unchanged side can identify the original content after a
         // metadata-only agreement. If neither side is known, ask for review.
@@ -547,12 +558,18 @@ struct Session {
         try checkpoint()
         progress("Comparing file content",0,0)
         let all = Set(old.keys).union(left.keys).union(right.keys)
+        let paths = matched.count + all.count
+        meter.comparing(matched.count, of: paths)
         try validateTree(all)
         let operations = try fylsyncTreePlan(old, left, right)
         guard Set(operations.keys) == all else { throw FylSyncError("The comparison returned incomplete results. Nothing was applied.") }
         var changes = [Change]()
         var ignored = 0
-        for path in all.sorted() {
+        for (index, path) in all.sorted().enumerated() {
+            if index.isMultiple(of: 128) {
+                try checkpoint()
+                if index > 0 { meter.comparing(matched.count + index, of: paths) }
+            }
             let l = left[path]?.digest, r = right[path]?.digest, v = old[path]
             // Independently check every C++ decision. No operation is inferred from a missing row.
             var action: Action
@@ -582,6 +599,9 @@ struct Session {
             }
             changes.append(Change(path: path, action: action, local: left[path], remote: right[path]))
         }
+        if !all.isEmpty { meter.comparing(paths, of: paths) }
+        meter.finishing()
+        try checkpoint()
         // Require a verified previous content hash for move detection.
         changes = coalesceMoves(changes, baseline: old.filter { quick[$0.key] == nil }, left: left, right: right,
                                 driveTokens: base?.remoteTokens, isDrive: job.isDrive)
@@ -594,6 +614,8 @@ struct Session {
         let newMatches = matched.contains { quick[$0.key] != $0.value }
         let cleared = quick.keys.contains { !protected.contains($0) && matched[$0] == nil && left[$0] == nil && right[$0] == nil }
         let initial = base == nil || (changes.isEmpty && (stopped != nil || refresh || newMatches || cleared))
+        try checkpoint()
+        meter.finish()
         return Snapshots(base: base, plan: Plan(job: job, changes: changes, local: left, remote: right,
                                                token: id, initial: initial, fastMatches: matched, interrupted: stopped != nil,
                                                ignoredCount: ignored, issues: report.issues, driveName: (b as? GoogleDrive)?.projectTitle), stopped: stopped)
@@ -920,12 +942,15 @@ struct Session {
                 })
                 cursor = end
             }
+            let verification = scanMeter(verifying: true)
+            defer { scanning(nil) }
             let (l, r, finalReport, protected, matched) = try scanResults(history: history(snap.base),
-                fastHistory: fastHistory(snap.base), force: affected.union(before.keys), verifying: true)
+                fastHistory: fastHistory(snap.base), force: affected.union(before.keys), meter: verification, verifying: true)
             guard matched == plan.fastMatches, finalReport.issues == plan.issues, affected.allSatisfy({ left[$0] == right[$0] }), l.mapValues(\.digest) == left, r.mapValues(\.digest) == right else {
                 throw FylSyncError("Final verification found a difference. Compare again before continuing.")
             }
             try checkpoint()
+            verification.finishing()
             guard try baseline()?.revision == snap.base?.revision else { throw FylSyncError("History changed during sync.") }
             guard try pending(snap.base)?.next == revision else { throw FylSyncError("The recovery record changed during sync.") }
             // Never turn an unchecked, filtered or policy-skipped difference
@@ -974,6 +999,7 @@ struct Session {
             } catch {
                 warning = "Sync verified. Version cleanup was incomplete. Check " + store.path + ". " + error.localizedDescription
             }
+            verification.finish()
             meter.finished(warning:warning)
             progress("Verified reviewed changes",1,1)
             return run

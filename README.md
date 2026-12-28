@@ -1,4 +1,4 @@
-# FylSync • Mac preview 0.9.6
+# FylSync • Mac preview 0.9.7
 
 [Download for Mac](https://github.com/reggieofarrell/fylsync/releases/latest) · [Website](https://reggieofarrell.github.io/fylsync/) · [Privacy policy](https://reggieofarrell.github.io/fylsync/privacy.html) · [Terms of use](https://reggieofarrell.github.io/fylsync/terms.html)
 
@@ -79,7 +79,11 @@ Open **Sync Settings → Comparison** for a saved pair. Saving settings clears i
 
 The private cache lives in a per-pair `.checksums` file in `~/Library/Application Support/FylSync/`. It contains paths, file metadata and digests. A missing or damaged cache can be rebuilt independently of sync history. Compatibility Scan leaves it alone. Sync still verifies originals and written files. Review all proposed replacements and deletions.
 
-While FylSync lists files, the panel shows the current side and filename, files scanned, size of the files found and files per second. During hashing, it shows bytes read, bytes requiring checksums, average speed and estimated time left to hash. The estimate starts after data has been read. It covers known hashing work and can change as Drive returns more files.
+The comparison bar estimates overall progress through scanning, hashing and preparing results. Its percentage accounts for the current stage, so it can differ from the fraction of files scanned. The bar can pause if more files appear or a large file needs a checksum. Only a completed comparison reaches 100%.
+
+FylSync remembers each side’s file count after a successful comparison or verification. The small private `.scan-counts` file beside the checksum cache contains the counts and a fingerprint of the pair, folders and filters. These estimates never affect sync decisions. If no matching counts exist, FylSync can estimate from saved sync history or the first nonempty folder it finishes scanning. Until then the bar is indeterminate and live file counts show activity.
+
+The scan shows the current side and filename, file count, size of files found and files per second. Time left to scan covers discovery only. When hashing, a second bar measures bytes read against known checksum work. Hashing time can change as Drive returns more files. The final comparison counts distinct paths, including matches found using metadata.
 
 ## Check an existing folder pair
 
@@ -191,7 +195,7 @@ One run is not an atomic transaction across all files. There is no automatic bat
 
 ## Source and tests
 
-Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.6`. The update checker requires a stable release with a matching versioned DMG.
+Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.7`. The update checker requires a stable release with a matching versioned DMG.
 
 Run `FYLSYNC_TEST_KEYCHAIN=1 Tests/drive-roundtrip.sh` to also exercise migration and removal with disposable credentials in a randomly named Keychain service. Regular tests skip this step.
 
