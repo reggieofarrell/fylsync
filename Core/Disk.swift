@@ -270,9 +270,20 @@ final class Disk: Endpoint {
                         let file = try openFile(directory, component)
                         if let inventory, let meter = inventory.meter {
                             let entry = DiskEntry(try file.info(), started: started)
-                            inventory.entries[name] = entry
-                            inventory.order.append(name)
                             meter.found(name, side: inventory.side, size: entry.size)
+                            if component.lowercased() == "autorun.inf" {
+                                inventory.inspected[name] = try inventory.inspectAutorun(name, size: entry.size, token: entry.token) {
+                                    let handle = FileHandle(fileDescriptor: file.raw, closeOnDealloc: false)
+                                    let data = try handle.read(upToCount: Int(entry.size)) ?? Data()
+                                    guard try fileToken(file.info()) == entry.token else {
+                                        throw FylSyncError("An autorun.inf file changed during inspection. Compare again.")
+                                    }
+                                    return data
+                                }
+                            } else {
+                                inventory.entries[name] = entry
+                                inventory.order.append(name)
+                            }
                         } else if inventory?.metadataOnly != true {
                             result[name] = try stamp(file, name, buffer: &scratch, stopped: stopped)
                         }

@@ -47,12 +47,15 @@ import Darwin
         do {
             let names = [".DocumentRevisions-V100", ".DocumentRevisions-V100-bad-1", ".TemporaryItems",
                          ".Trash", ".VolumeIcon.icns", ".com.apple.timemachine.", ".com.apple.timemachine.supported",
-                         ".AppleDouble", ".AppleDB", ".AppleDesktop"]
+                         ".AppleDouble", ".AppleDB", ".AppleDesktop", "RECYCLER", "RECYCLED", "$RECYCLE.BIN",
+                         "System Volume Information", "Thumbs.db", "ehthumbs.db", "desktop.ini"]
             let existing = [".DS_Store", ".localized", ".Spotlight-V100", ".Trashes", ".fseventsd", "Icon\r",
                             "._mix.wav", "_gsdata_", "x.ffs_db", "x.ffs_lock", "x.ffs_tmp"]
             let ordinary = ["_BACKUP", "DISTRIBUTE", ".Trashcan", ".TemporaryItems2", ".VolumeIcon.icns.bak",
                             ".AppleDouble2", ".AppleDB.txt", ".AppleDesktop-x", ".com.apple.timemachine",
-                            ".DocumentRevisions-V99", "notes.AppleDB", ".gitignore", "Icon"]
+                            ".DocumentRevisions-V99", "notes.AppleDB", ".gitignore", "Icon", "Recycler projects",
+                            "Recycled Audio", "Thumbs.db.old", "System Volume Information Backup", "desktop.ini.txt",
+                            "ehthumbs.dbx", "$RECYCLE.BIN.bak"]
             let job = try pair()
             let filters = Exclusions(job.settings)
             for name in names + existing {
@@ -90,11 +93,113 @@ import Darwin
             }
             let disk = try Disk(job.local, cancelled: { false })
             try reject { try disk.restoreDestination(for: "nested/.TemporaryItems/saved") }
+            try reject { try disk.restoreDestination(for: "nested/RECYCLER/saved") }
             let pickerRoot = try FilterDraft.root(for: job, right: true)
             var draft = FilterDraft(job.settings)
             try reject { try draft.add([url(job.remote,".VolumeIcon.icns")], in: pickerRoot, match:.path, to:.include) }
             try expect(draft.include.isEmpty && draft.exclude.isEmpty, "built-ins stay separate from editable filters")
         }
+
+        do {
+            let commands = ["open", "ShElLExEcUtE", "shell\\explore\\command", "SHELL\\Open\\COMMAND"]
+            for key in commands {
+                let text = "[AutoRun]\r\n ; comment\r\n\t\(key)  =  placeholder\r\n"
+                for encoding in [String.Encoding.utf8, .utf16] {
+                    let warning = Autorun.warning(in: text.data(using:encoding)!)
+                    try expect(warning?.contains("launch command") == true && warning?.contains("placeholder") == false,
+                               "recognize launch key without quoting commands")
+                }
+            }
+            let safe = "[autorun]\r\n;open=example\n#shellexecute=example\nopen=\nicon=picture.ico\nlabel=Open=welcome"
+            try expect(Autorun.warning(in:Data(safe.utf8)) == nil, "allow labels, icons, empty keys and comments")
+            try expect(Autorun.warning(in:Data([0xff,0xfe,0x00])) != nil &&
+                       Autorun.warning(in:Data([0,1,2])) != nil, "malformed and binary autorun")
+            let command = "[autorun]\nShellExecute=placeholder"
+            let path = "AutoRun.InF"
+            var job = try pair()
+            for side in [job.local, job.remote] {
+                try put(side,path,command)
+                try fm.setAttributes([.modificationDate:Date(timeIntervalSince1970:1700100000)],
+                                     ofItemAtPath:url(side,path).path)
+            }
+            try put(job.local,"Nested/AUTORUN.INF","open=example")
+            try put(job.local,"RECYCLER/a.dat","ignored")
+            try put(job.remote,"System Volume Information/IndexerVolumeGuid","ignored")
+            try put(job.remote,"Media/Thumbs.db","ignored")
+            try put(job.local,"Test/autorun.inf.bak",command)
+            try put(job.local,"Manual/autorun.inf",safe)
+            try put(job.local,"Empty/autorun.inf","")
+            try put(job.local,"AtLimit/autorun.inf",String(repeating:"x",count:Autorun.limit))
+            try put(job.remote,"Large/autorun.inf",String(repeating:"x",count:Autorun.limit+1))
+            let scan = try SyncService.compatibility(job,progress:quiet,cancelled:{false})
+            try expect(scan.issues.isEmpty && scan.leftCount == 6 && scan.rightCount == 2, "metadata-only with Windows exclusions")
+            var last: ScanStats?
+            _ = try SyncService.compare(job,progress:quiet,cancelled:{false},scanning:{ if let s = $0 { last = s } })
+            try expect(last?.cached == 0 && last?.checked == 7 && last?.files == 8 && last?.read == last?.toRead,
+                       "inspected files counted once and never listed as cache hits")
+            for mode in ComparisonMode.allCases {
+                job.settings.comparison = mode
+                let preview = try plan(job)
+                try expect(preview.issues.count == 4 && preview.issues.allSatisfy(\.autorunWarning) &&
+                           preview.issues.filter { $0.path == path }.count == 2 && preview.fastMatches[path] == nil,
+                           "both matching autoruns flagged in \(mode)")
+                try expect(Set(preview.changes.map(\.path)) == ["Test/autorun.inf.bak","Manual/autorun.inf",
+                            "Empty/autorun.inf","AtLimit/autorun.inf"], "only safe paths in \(mode)")
+            }
+            job.settings.comparison = .fast
+            try apply(plan(job))
+            try expect(read(job.remote,"Manual/autorun.inf") == safe && read(job.remote,"Nested/AUTORUN.INF") == nil &&
+                       read(job.local,"Large/autorun.inf") == nil && read(job.local,path) == command &&
+                       read(job.remote,path) == command, "sync unrelated changes without modifying either flagged copy")
+            try expect(try plan(job).issues.count == 4, "warnings persist after an unrelated sync")
+            job.settings.exclusions = ["autorun.inf"]
+            try expect(try plan(job).issues.isEmpty, "honor explicit exclusions")
+        }
+        do {
+            var job = try pair()
+            let path = "autorun.inf"
+            try put(job.local,path,"label=backup")
+            try apply(plan(job))
+            try put(job.local,"new.txt","ok")
+            let reviewed = try plan(job)
+            try put(job.remote,path,"open=placeholder")
+            try reject { try apply(reviewed) }
+            try expect(read(job.remote,"new.txt") == nil, "new launch directive invalidates reviewed sync")
+            for mode in [SyncMode.mirror, .update, .twoWay, .custom] {
+                job.settings.mode = mode
+                for reverse in [false,true] {
+                    job.settings.reverse = reverse
+                    let preview = try plan(job)
+                    try expect(preview.issues.first?.side == .right && preview.issues.first?.autorunWarning == true &&
+                               preview.changes.allSatisfy { $0.path != path } && preview.local[path] == nil,
+                               "protect both sides from overwrite and delete")
+                }
+            }
+            job.settings = SyncSettings()
+            try apply(plan(job))
+            try put(job.remote,path,"label=backup")
+            try fm.removeItem(at:url(job.local,path))
+            try expect(try plan(job).changes.first { $0.path == path }?.action == .deleteRemote,
+                       "history survived autorun skip")
+        }
+        do {
+            var job = try pair()
+            job.settings.mode = .mirror
+            job.settings.comparison = .fast
+            let hidden = ["RECYCLER/old/sample.exe", "RECYCLER/old/sample.cpl", "System Volume Information/WPSettings.dat",
+                          "System Volume Information/IndexerVolumeGuid", "Plug-Ins/Thumbnails/Thumbs.db"]
+            for file in hidden { try put(job.local,file,"fixture") }
+            let directive = "[autorun]\r\n" + String(repeating:";padding\r\n",count:1500) + "shell\\Open\\command=placeholder"
+            for side in [job.local,job.remote] { try put(side,"autorun.inf",directive) }
+            let preview = try plan(job)
+            try expect(preview.changes.isEmpty && preview.issues.count == 2 && preview.issues.allSatisfy(\.autorunWarning),
+                       "five Windows files excluded and existing autorun flagged twice")
+            let inventory = ScanInventory(.left,metadataOnly:false,progress:quiet)
+            try reject { try inventory.inspectAutorun("autorun.inf",size:3,token:"t",digest:sha256(Data([1,2,3]))) { Data([4,5,6]) } }
+            try reject { try inventory.inspectAutorun("autorun.inf",size:3,token:"t") { Data([1]) } }
+            try reject { try inventory.inspectAutorun("autorun.inf",size:3,token:"t") { throw CancellationError() } }
+        }
+        print("PASS – Windows metadata, autorun text, limits, Fast and cached checks, stale reviews and protected history")
 
         // Exercise picker selections against a real two-way comparison, including literal glob symbols.
         do {

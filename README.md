@@ -1,4 +1,4 @@
-# FylSync • Mac preview 0.9.7
+# FylSync • Mac preview 0.9.8
 
 [Download for Mac](https://github.com/reggieofarrell/fylsync/releases/latest) · [Website](https://reggieofarrell.github.io/fylsync/) · [Privacy policy](https://reggieofarrell.github.io/fylsync/privacy.html) · [Terms of use](https://reggieofarrell.github.io/fylsync/terms.html)
 
@@ -118,6 +118,21 @@ Leave **Include on both sides** blank to consider all files, or list patterns su
 
 Open **Built-in exclusions → View List** to see the names FylSync always skips on both sides. These rules cover system metadata and other sync tools’ working files. They apply at every folder level, take priority over includes and don’t count toward the 200-pattern limit. Existing copies stay in place. If a saved version now falls under a built-in exclusion, use **Show in Finder** in Version Vault to retrieve it. Unfinished FylSync transfers stop Compare for review.
 
+FylSync also skips these Windows names at any depth, regardless of capitalization. The rules match whole names and protect the contents of matching folders.
+
+- Recycle bins and volume data include `RECYCLER`, `RECYCLED`, `$RECYCLE.BIN` and `System Volume Information`.
+- Thumbnail caches and folder settings include `Thumbs.db`, `ehthumbs.db` and `desktop.ini`.
+
+### Windows AutoRun warnings
+
+**Compare** inspects included files named `autorun.inf` on either side, even when they match by size and time or have saved checksums. FylSync reads up to 64 KiB per file, including a small media download for eligible Drive files. Compatibility Scan checks metadata only. Files excluded by filters don’t receive this check.
+
+FylSync flags nonempty `open`, `shellexecute` and `shell\verb\command` entries, skips files over the limit and warns when it detects binary control characters. Icon and label settings alone don’t trigger the warning. FylSync never runs the commands or follows their targets. **Review Skipped** shows the reason and which side raised the warning. Both sides of the flagged path and their history stay unchanged. Other files, including referenced programs outside excluded folders, can still appear in the sync plan.
+
+Legitimate installers can use these commands. This limited check can miss threats and doesn’t remove or quarantine anything. If the warning is unexpected, pause the sync and scan the affected drive with current antivirus software before using it on Windows.
+
+### Additional filters
+
 Under **Exclude on both sides**, turn on the optional presets for `*.asd` and `Backup/`. A local backup folder excluded on one Mac will not reach the other through this pair. Set matching exclusions on both Macs. Add one pattern per line. Matching ignores case. A single name matches anywhere. A trailing slash limits a rule to folders. Paths containing multiple components and patterns beginning with a slash start at the pair root. Use `*` within a name, `?` for one character and `**` for zero or more folder levels. For example, `/Bounces/` skips the top-level Bounces folder and `Samples/**/*.tmp` skips temporary files throughout Samples. Files already on either side stay in place. Removing a rule makes those files visible again, with any earlier shared history still in effect.
 
 The checkboxes in the comparison affect only this review. **All** includes every difference, **None** clears the selection and **Only results** replaces it with the visible rows. Unchecked differences keep their previous history. A detected move uses a single checkbox for both paths.
@@ -195,7 +210,7 @@ One run is not an atomic transaction across all files. There is no automatic bat
 
 ## Source and tests
 
-Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.7`. The update checker requires a stable release with a matching versioned DMG.
+Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.8`. The update checker requires a stable release with a matching versioned DMG.
 
 Run `FYLSYNC_TEST_KEYCHAIN=1 Tests/drive-roundtrip.sh` to also exercise migration and removal with disposable credentials in a randomly named Keychain service. Regular tests skip this step.
 

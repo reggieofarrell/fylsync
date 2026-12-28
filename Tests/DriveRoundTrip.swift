@@ -250,10 +250,11 @@ import Foundation
         try sync(preview(b))
         try check(try preview(filtered).changes.isEmpty,"Drive exclusions")
         let skipped = [".DocumentRevisions-V100-bad-1", ".TemporaryItems", ".TRASH", ".VolumeIcon.icns",
-                       ".com.apple.TimeMachine.supported", ".AppleDouble", ".AppleDB", ".AppleDesktop"]
+                       ".com.apple.TimeMachine.supported", ".AppleDouble", ".AppleDB", ".AppleDesktop",
+                       "RECYCLER", "recycled", "$Recycle.Bin", "System Volume Information", "THUMBS.DB", "ehthumbs.db", "Desktop.ini"]
         for (i, name) in skipped.enumerated() {
             let id = "metadata\(i)"
-            let folder = name != ".VolumeIcon.icns"
+            let folder = ![".VolumeIcon.icns","THUMBS.DB","ehthumbs.db","Desktop.ini"].contains(name)
             fake.items[id] = .init(id: id, parent: "shared", title: name, bytes: folder ? nil : Data([9]))
             if folder {
                 // Even malformed descendants must never be visited.
@@ -337,6 +338,31 @@ import Foundation
         try check(fake.mediaRequests == coldReads + 1, "changed Drive version invalidates fallback")
         fake.noChecksum = false
         print("PASS – Drive missing-checksum fallback cache, full refresh and revision invalidation")
+        let id = "autorunItem"
+        fake.items[id] = .init(id:id, parent:"shared", title:"AuToRun.inf", bytes:Data("Open=example".utf8))
+        let start = fake.mediaRequests
+        let metadataOnly = try session(filtered).compatibility()
+        try check(!metadataOnly.issues.contains(where:\.autorunWarning) && fake.mediaRequests == start,
+                  "no autorun media on metadata-only Drive scan")
+        for mode in [filtered, strict, filtered] {
+            let unsafe = try preview(mode)
+            try check(unsafe.issues.first?.autorunWarning == true && unsafe.issues.first?.side == .right &&
+                      unsafe.remote["AuToRun.inf"] == nil && !unsafe.changes.contains { $0.path == "AuToRun.inf" },
+                      "Drive launch directive takes priority over ordinary issues")
+        }
+        try check(fake.mediaRequests == start + 3, "one bounded inspection per comparison even with server hash")
+        fake.items[id]!.version += 1
+        fake.items[id]!.bytes = Data(repeating:65,count:Autorun.limit + 1)
+        try check(try preview(filtered).issues.first?.autorunWarning == true && fake.mediaRequests == start + 3,
+                  "oversize rejected without downloading")
+        fake.items[id]!.version += 1
+        fake.items[id]!.bytes = Data("label=Audio".utf8)
+        let cleanAutorun = try preview(filtered)
+        try check(cleanAutorun.changes.contains { $0.path == "AuToRun.inf" && $0.action == .download },
+                  "benign Drive label eligible")
+        try sync(cleanAutorun)
+        try check(try read(filtered,"AuToRun.inf") == Data("label=Audio".utf8), "benign Drive file verified")
+        print("PASS – Drive autorun checks and metadata-only scan")
         fake.partial = true
         try fails({ _ = try session(filtered).compatibility() }, "incomplete")
         fake.partial = false

@@ -554,8 +554,7 @@ struct Confirmation: View {
                 FolderLink(pair: plan.job, left: false, path: model.endpointName(plan.job), demo: model.demo)
             }.foregroundStyle(.secondary)
             if !plan.issues.isEmpty {
-                Label("Skipped paths stay untouched on both sides (\(plan.issues.count) compatibility \(plan.issues.count == 1 ? "issue" : "issues")).",
-                      systemImage: "exclamationmark.triangle").foregroundStyle(Color.ochre)
+                SkippedItemsWarning(issues: plan.issues)
             }
             if let warning = counts.warning(plan) {
                 Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.ochre)

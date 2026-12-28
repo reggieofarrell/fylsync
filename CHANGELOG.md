@@ -2,6 +2,11 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.9.8 — 2026-12-28 (build 23)
+
+- Skip Windows recycle bins, system volume data, thumbnail caches and desktop.ini on both sides. View the seven new names under **Sync Settings → Filters → Built-in exclusions**.
+- Warn during Compare and before sync when an eligible autorun.inf contains a Windows launch command or can’t be inspected within 64 KiB. FylSync skips the affected path on both sides and preserves its history, even if the copies already match.
+
 ## 0.9.7 — 2026-12-28 (build 22)
 
 - Follow the comparison from opening folders through preparing results with a linear progress bar, including Fast comparisons that read no file contents.

@@ -155,6 +155,11 @@ struct LayoutTests {
         let whole = Job(name: "Studio", local: "/Volumes/Studio Projects", remote: "/Volumes/Backup/Studio Projects", isDrive: false)
         _ = try capture(WholeDriveWarning(job: whole, comparing: true, cancel: {}, confirm: {}), "whole-drive")
         _ = try capture(BuiltInExclusionsView(), "built-in-exclusions")
+        let warning = ScanIssue(side:.left, path:"autorun.inf",
+                                reason:Autorun.warning(in:Data("open=example".utf8))!, autorunWarning:true)
+        let warnings = CompatibilityReport(leftCount:250, rightCount:250, issues:[warning] + report.issues, metadataOnly:false)
+        _ = try capture(CompatibilityView(job:whole, report:warnings, done:{}), "autorun")
+        _ = try capture(SkippedItemsWarning(issues:warnings.issues).frame(width:380), "autorun-banner")
         var local = DemoLibrary.jobs[1]
         local.settings.inclusions = ["/Sessions/Take 1.wav", "/Bounces/"]
         local.settings.exclusions = ["*.tmp", "/Scratch/"]

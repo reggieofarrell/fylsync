@@ -37,18 +37,22 @@ enum BuiltInExclusions {
     static let finder = Rules([".DS_Store", ".localized", ".Spotlight-V100", ".Trashes", ".fseventsd", "Icon\r", "._*"])
     static let metadata = Rules([".DocumentRevisions-V100*", ".TemporaryItems", ".Trash", ".VolumeIcon.icns",
                                  ".com.apple.timemachine.*", ".AppleDouble", ".AppleDB", ".AppleDesktop"])
+    static let windows = Rules(["RECYCLER", "RECYCLED", "$RECYCLE.BIN", "System Volume Information",
+                                "Thumbs.db", "ehthumbs.db", "desktop.ini"])
     static let syncTools = Rules(["_gsdata_", "*.ffs_db", "*.ffs_lock", "*.ffs_tmp"])
 
     static func containsMetadata(_ path: String) -> Bool {
-        guard path.hasPrefix(".") || path.contains("/.") else { return false }
-        return path.split(separator: "/").contains { metadata.matches($0.lowercased()) }
+        path.split(separator: "/").contains {
+            let name = $0.lowercased()
+            return windows.matches(name) || metadata.matches(name)
+        }
     }
 
-    // Versions through 0.9.1 could store metadata in otherwise valid recovery runs.
+    // Older recovery runs can contain names that have since become reserved.
     static func excludes(_ name: String, archived: Bool = false) -> Bool {
         let n = name.lowercased()
         return n.hasPrefix(".fylsync-tmp-") || finder.matches(n) || syncTools.matches(n)
-            || (!archived && metadata.matches(n))
+            || (!archived && (metadata.matches(n) || windows.matches(n)))
     }
 }
 
@@ -94,6 +98,7 @@ struct ScanIssue: Hashable {
     let side: Side
     let path: String
     let reason: String
+    var autorunWarning = false
 
     var displayPath: String {
         let label = finderPath(path)

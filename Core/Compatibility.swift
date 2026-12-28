@@ -8,6 +8,8 @@ final class ScanInventory {
     var meter: ScanMeter?
     var cached = [String:Stamp]()
     var entries = [String:DiskEntry]()
+    // These files have already been read and hashed during local enumeration.
+    var inspected = [String:Stamp]()
     var order = [String]()
     private(set) var files = Set<String>()
     private(set) var directories = Set<String>()
@@ -32,8 +34,8 @@ final class ScanInventory {
         }
     }
 
-    func skip(_ path: String, _ reason: String) {
-        issues.insert(ScanIssue(side: side, path: path, reason: reason))
+    func skip(_ path: String, _ reason: String, autorunWarning: Bool = false) {
+        issues.insert(ScanIssue(side: side, path: path, reason: reason, autorunWarning: autorunWarning))
     }
 }
 
@@ -132,7 +134,10 @@ struct CompatibilityReport {
                 : "Names differ only in case, spacing or Unicode spelling."
             for path in paths { issues.insert(ScanIssue(side: .both, path: path, reason: reason)) }
         }
-        let ordered = issues.sorted { ($0.path, $0.side.rawValue, $0.reason) < ($1.path, $1.side.rawValue, $1.reason) }
+        let ordered = issues.sorted {
+            if $0.autorunWarning != $1.autorunWarning { return $0.autorunWarning }
+            return ($0.path, $0.side.rawValue, $0.reason) < ($1.path, $1.side.rawValue, $1.reason)
+        }
         let protected = ProtectedPaths(ordered)
         self.init(leftCount: left.files.lazy.filter { !protected.contains($0) }.count,
                   rightCount: right.files.lazy.filter { !protected.contains($0) }.count,

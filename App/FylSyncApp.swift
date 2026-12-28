@@ -304,11 +304,9 @@ struct PairDetail: View {
                 Label(summary, systemImage: "line.3.horizontal.decrease.circle")
                     .font(.callout).foregroundStyle(Color.ochre)
             }
-            if let count = model.plan?.issues.count ?? model.compatibilityReport?.issues.count, count > 0, !model.busy {
+            if let issues = model.plan?.issues ?? model.compatibilityReport?.issues, !issues.isEmpty, !model.busy {
                 HStack {
-                    Label("\(count) \(count == 1 ? "issue" : "issues") · Affected paths are skipped on both sides.",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Color.ochre).font(.callout)
+                    SkippedItemsWarning(issues: issues)
                     Spacer()
                     Button("Review Skipped…") {
                         if model.plan != nil { model.reviewIssues() } else { model.sheet = .compatibility }

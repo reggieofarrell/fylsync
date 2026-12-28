@@ -267,7 +267,7 @@ extension ScanInventory {
     // Reuse only real SHA-256 values from this side of this pair. The token
     // includes device, inode, birth time, size, modification and change times.
     func prepare(matched: [String:FastMatch]) -> [String:Stamp] {
-        var result = [String:Stamp]()
+        var result = inspected
         var bytes: Int64 = 0
         var needed = 0
         for (path, entry) in entries where matched[path] == nil {
@@ -278,7 +278,7 @@ extension ScanInventory {
                 bytes += min(Int64.max - bytes, entry.size)
             }
         }
-        meter?.prepare(files: needed, bytes: bytes, cached: result.count, matched: matched.count)
+        meter?.prepare(files: needed, bytes: bytes, cached: result.count - inspected.count, matched: matched.count)
         return result
     }
 

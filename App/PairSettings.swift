@@ -397,10 +397,12 @@ struct BuiltInExclusionsView: View {
             Text("Built-in exclusions").font(.title3.bold())
             Text("FylSync skips these names on both sides at any depth, even if they match an include pattern. Existing copies stay in place.")
             group("macOS and file metadata", BuiltInExclusions.finder.patterns + BuiltInExclusions.metadata.patterns)
+            group("Windows system files and recycle bins", BuiltInExclusions.windows.patterns)
             group("Other sync tools", BuiltInExclusions.syncTools.patterns)
             Text("Matching ignores case. * matches any text. ␍ is a carriage return in the Finder icon filename.")
                 .foregroundStyle(.secondary)
             Divider()
+            Label("Compare checks autorun.inf separately and skips files with Windows launch commands.", systemImage: "shield")
             Label("Unfinished transfers (.fylsync-tmp-*) stop Compare so you can check them before syncing.", systemImage: "exclamationmark.triangle")
                 .foregroundStyle(Color.ochre)
         }

@@ -419,6 +419,17 @@ final class GoogleDrive: Endpoint {
                 } else {
                     if inventory?.metadataOnly != true {
                         let size = Int64(try item.size())
+                        if let inventory, item.title.lowercased() == "autorun.inf" {
+                            inventory.meter?.found(path, side: .right, size: size)
+                            scannedPathsByID[item.id] = path
+                            files[path] = try inventory.inspectAutorun(path, size: size, token: item.token,
+                                                                       digest: item.sha256Checksum) {
+                                let data = size == 0 ? Data() : try media(item)
+                                guard try get(item.id).token == item.token else { throw stale() }
+                                return data
+                            }
+                            continue
+                        }
                         // Prefer the current server checksum. Reuse a streamed
                         // fallback only for the same item ID and Drive version.
                         let saved = inventory?.cached[path]
