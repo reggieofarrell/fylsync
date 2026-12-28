@@ -363,7 +363,7 @@ final class GoogleDrive: Endpoint {
         return bytes
     }
 
-    private func stamp(_ item: DriveFile) throws -> Stamp {
+    private func stamp(_ item: DriveFile, path: String? = nil, meter: ScanMeter? = nil) throws -> Stamp {
         let count = try item.size()
         let digest: String
         if let hash = item.sha256Checksum {
@@ -371,9 +371,15 @@ final class GoogleDrive: Endpoint {
             digest = hash.lowercased()
         } else {
             var hash = SHA256()
-            try ranges(item, starting: 0) { hash.update(data: $0) }
+            meter?.prepare(files: 1, bytes: Int64(count), cached: 0, matched: 0)
+            meter?.begin(path ?? item.title, side: .right)
+            try ranges(item, starting: 0) { block in
+                hash.update(data: block)
+                meter?.add(block.count)
+            }
             digest = hexDigest(hash.finalize())
             guard try get(item.id).token == item.token else { throw stale() }
+            meter?.checked()
         }
         return Stamp(digest: digest, size: Int64(count), token: item.token)
     }
@@ -411,7 +417,16 @@ final class GoogleDrive: Endpoint {
                     folders[path] = item.id
                     todo.append((path + "/", item))
                 } else {
-                    if inventory?.metadataOnly != true { files[path] = try stamp(item) }
+                    if inventory?.metadataOnly != true {
+                        let size = Int64(try item.size())
+                        // Prefer the current server checksum. Reuse a streamed
+                        // fallback only for the same item ID and Drive version.
+                        let saved = inventory?.cached[path]
+                        let hit = item.sha256Checksum == nil && saved?.token == item.token && saved?.size == size
+                        inventory?.meter?.found(path, side: .right, size: size, cached: hit)
+                        if hit, let saved { files[path] = saved }
+                        else { files[path] = try stamp(item, path: path, meter: inventory?.meter) }
+                    }
                     scannedPathsByID[item.id] = path
                 }
             }

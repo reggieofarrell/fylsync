@@ -65,6 +65,7 @@ struct WorkStatus {
     var total = 0
     var stopping = false
     var statistics: TransferStats?
+    var scan: ScanStats?
 }
 
 @MainActor
@@ -425,6 +426,7 @@ final class FylSyncModel: ObservableObject {
         next.history.removeValue(forKey: job.id)
         if save(next) {
             try? FileManager.default.removeItem(at: cacheURL(job))
+            _ = unlink(ChecksumCache.url(job.id, in: SyncService.home).path)
             select(next.pairs.first?.id)
         }
     }
@@ -451,7 +453,7 @@ final class FylSyncModel: ObservableObject {
             }
             return
         }
-        run("Opening Version Vault", detail: "Reading saved versions…") { progress, cancelled, _ in
+        run("Opening Version Vault", detail: "Reading saved versions…") { progress, cancelled, _, _ in
             try SyncService.vaultContents(job, progress: progress, cancelled: cancelled)
         } finish: { result, stopped in
             if stopped { self.sheet = nil; return }
@@ -466,7 +468,7 @@ final class FylSyncModel: ObservableObject {
         guard !demo, !busy, sheet == .vault, restorePlan == nil, job == expected,
               !runs.isEmpty, runs == vault.runs, storeError == nil else { return }
         vaultError = nil
-        run("Clearing Version Vault", detail: "Checking verified copies before moving them to Trash…") { _, cancelled, _ in
+        run("Clearing Version Vault", detail: "Checking verified copies before moving them to Trash…") { _, cancelled, _, _ in
             try SyncService.clearVault(expected, runs: runs, cancelled: cancelled)
         } finish: { result, stopped in
             switch result {
@@ -486,7 +488,7 @@ final class FylSyncModel: ObservableObject {
             restorePlan = RestorePlan(job: job, item: version, destination: version.path)
             return
         }
-        run("Review restore", detail: "Checking the destination…") { _, cancelled, _ in
+        run("Review restore", detail: "Checking the destination…") { _, cancelled, _, _ in
             try SyncService.reviewRestore(version, for: job, cancelled: cancelled)
         } finish: { result, stopped in
             guard !stopped else { return }
@@ -509,7 +511,7 @@ final class FylSyncModel: ObservableObject {
               storeError == nil, restorePlan == preview else { return }
         clear()
         vaultError = nil
-        run("Restoring file", detail: "Checking for open files…") { progress, cancelled, _ in
+        run("Restoring file", detail: "Checking for open files…") { progress, cancelled, _, _ in
             let current = try FileUse.scan(UsageTarget.restore(preview), cancelled: cancelled)
             guard current.covered(by: approved) else { throw current }
             return try SyncService.restore(preview, progress: progress, cancelled: cancelled)
@@ -572,7 +574,7 @@ final class FylSyncModel: ObservableObject {
         if job.isDrive && (!connected || needsReconnect) { sheet = .drive; return }
         cancelLookup()
         clear()
-        run("Compatibility scan", detail: "Inspecting names and file types…") { progress, cancelled, _ in
+        run("Compatibility scan", detail: "Inspecting names and file types…") { progress, cancelled, _, _ in
             try SyncService.compatibility(job, progress: progress, cancelled: cancelled)
         } finish: { result, stopped in
             guard !stopped, self.job == job else { return }
@@ -588,7 +590,7 @@ final class FylSyncModel: ObservableObject {
 
     func reviewIssues() {
         guard idle, let plan, !plan.issues.isEmpty else { return }
-        compatibilityReport = CompatibilityReport(leftCount: plan.local.count, rightCount: plan.remote.count,
+        compatibilityReport = CompatibilityReport(leftCount: plan.leftCount, rightCount: plan.rightCount,
                                                  issues: plan.issues, metadataOnly: false)
         sheet = .compatibility
     }
@@ -606,8 +608,8 @@ final class FylSyncModel: ObservableObject {
             } catch { self.error = error.localizedDescription }
             return
         }
-        run("Comparing folders", detail: "Reading file information…") { progress, cancelled, _ in
-            try SyncService.compare(job, progress: progress, cancelled: cancelled)
+        run("Comparing folders", detail: "Reading file information…") { progress, cancelled, _, scanning in
+            try SyncService.compare(job, progress: progress, cancelled: cancelled, scanning: scanning)
         } finish: { result, stopped in
             switch result {
             case .success(let preview):
@@ -637,11 +639,11 @@ final class FylSyncModel: ObservableObject {
             return (change.path, change.resolution(in: plan.job, overrides: resolutions))
         })
         clear()
-        run(plan.changes.isEmpty ? "Saving comparison" : "Syncing folders", detail: "Checking for open files…") { progress, cancelled, statistics in
+        run(plan.changes.isEmpty ? "Saving comparison" : "Syncing folders", detail: "Checking for open files…") { progress, cancelled, statistics, scanning in
             let current = try FileUse.scan(UsageTarget.sync(plan, choices), cancelled: cancelled)
             guard current.covered(by: approved) else { throw current }
             progress("Checking the comparison…", 0, 0)
-            return try SyncService.apply(plan, resolutions: choices, progress: progress, cancelled: cancelled, statistics: statistics)
+            return try SyncService.apply(plan, resolutions: choices, progress: progress, cancelled: cancelled, statistics: statistics, scanning: scanning)
         } finish: { result, stopped in
             if case .failure(let issue as FileUseReport) = result {
                 self.plan = plan
@@ -662,7 +664,7 @@ final class FylSyncModel: ObservableObject {
                                   partial: plan.isPartial, warning: self.runWarning)
                 self.completed = entry
                 if !plan.issues.isEmpty {
-                    self.compatibilityReport = CompatibilityReport(leftCount: plan.local.count, rightCount: plan.remote.count,
+                    self.compatibilityReport = CompatibilityReport(leftCount: plan.leftCount, rightCount: plan.rightCount,
                                                                  issues: plan.issues, metadataOnly: false)
                 }
             case .failure(let failure):
@@ -694,7 +696,7 @@ final class FylSyncModel: ObservableObject {
         driveError = nil
         driveTestResult = nil
         run(source == nil ? "Disconnecting" : "Connecting Google Drive",
-            detail: source == nil ? "Removing authorization…" : "Finish signing in with your browser.") { _, cancelled, _ -> DriveAccount? in
+            detail: source == nil ? "Removing authorization…" : "Finish signing in with your browser.") { _, cancelled, _, _ -> DriveAccount? in
             if let source { return try GoogleDrive.connect(source, accountID: id, cancelled: cancelled) }
             try driveCheck(cancelled)
             guard let id else { throw DriveLogin.unavailable }
@@ -751,7 +753,7 @@ final class FylSyncModel: ObservableObject {
         #if FYLSYNC_TESTS
         guard let stub = diagnosticStub else { return }
         #endif
-        run(approved.advanced ? "Testing resumable transfers" : "Testing Google Drive", detail: approved.secondAccount ? "Sign in to the second account in your browser." : "Checking the test folder…") { progress, cancelled, _ in
+        run(approved.advanced ? "Testing resumable transfers" : "Testing Google Drive", detail: approved.secondAccount ? "Sign in to the second account in your browser." : "Checking the test folder…") { progress, cancelled, _, _ in
             #if FYLSYNC_TESTS
             try stub(approved.link, approved.advanced, approved.secondAccount, progress, cancelled)
             #else
@@ -781,7 +783,7 @@ final class FylSyncModel: ObservableObject {
 
     private typealias StatisticsCallback = (TransferStats) -> Void
     private func run<Value>(_ operation: String, detail: String,
-                            execute: @escaping (@escaping Report, @escaping Cancelled, @escaping StatisticsCallback) throws -> Value,
+                            execute: @escaping (@escaping Report, @escaping Cancelled, @escaping StatisticsCallback, @escaping ScanCallback) throws -> Value,
                             finish: @escaping @MainActor (Result<Value, Error>, Bool) -> Void) {
         let token = WorkerToken()
         let operationAccount = sheet == .drive ? managedID : job?.driveAccountID
@@ -794,7 +796,7 @@ final class FylSyncModel: ObservableObject {
                     DispatchQueue.main.async { [self] in
                         guard worker === token, !token.cancelled() else { return }
                         work = WorkStatus(operation: operation, detail: message, completed: done, total: total,
-                                          statistics: work?.statistics)
+                                          statistics: work?.statistics, scan: work?.scan)
                     }
                 }
             }
@@ -807,7 +809,13 @@ final class FylSyncModel: ObservableObject {
                     work?.statistics = update
                 }
             }
-            let result = Result { try execute(report, token.cancelled, statistics) }
+            let scanning: ScanCallback = { [self] update in
+                DispatchQueue.main.async { [self] in
+                    guard worker === token, !token.cancelled() else { return }
+                    work?.scan = update
+                }
+            }
+            let result = Result { try execute(report, token.cancelled, statistics, scanning) }
             DispatchQueue.main.async { [self] in
                 worker = nil
                 work = nil

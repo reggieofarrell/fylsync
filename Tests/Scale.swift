@@ -94,7 +94,22 @@ import Darwin
         try require(scan.metadataOnly && scan.issues.isEmpty && scan.leftCount == n && scan.rightCount == 0,
                     "preflight counts before first sync")
         report("PASS – read-only scan of \(n) files in \(String(format: "%.2f", Date().timeIntervalSince(started))) s")
-        let plan = try compare()
+        let coldStart = Date()
+        var cold: [ScanStats] = []
+        let plan = try SyncService.compare(job, progress:{_,_,_ in}, cancelled:{false},
+            scanning:{ if let sample = $0 { cold.append(sample) } })
+        let elapsed = Date().timeIntervalSince(coldStart)
+        try require(cold.last?.read == count && cold.last?.toRead == count && cold.last?.files == n, "cold bytes")
+        if bigFile {
+            try require(cold.contains { $0.read > 0 && $0.read < $0.toRead && $0.rate > 0 &&
+                ($0.remaining ?? 0) > 0 && !$0.file.isEmpty }, "active progress and estimated time")
+        }
+        let warmStart = Date()
+        var warm: ScanStats?
+        let repeatPlan = try SyncService.compare(job, progress:{_,_,_ in}, cancelled:{false},
+            scanning:{ if let sample = $0 { warm = sample } })
+        try require(warm?.read == 0 && warm?.cached == n && repeatPlan.changes == plan.changes, "warm cache")
+        report("PASS – cold \(String(format: "%.2f", elapsed)) s, cached \(String(format: "%.2f", Date().timeIntervalSince(warmStart))) s, \(n) hits, zero payload bytes reread")
         try require(plan.changes.count == n && plan.changes.allSatisfy { $0.action == .upload }, "first comparison")
         try require(plan.local.mapValues(\.digest) == expected, "generated hashes vs source scan")
         var seen = Set<String>()
@@ -129,6 +144,29 @@ import Darwin
         let peakMiB = Double(usage.ru_maxrss) / Double(mib) // macOS reports bytes
         try require(peakMiB < 256, "peak RSS \(peakMiB) MiB")
         report("PASS – \(n) files, \(count) bytes, largest \(largest). Destination bytes matched. Vault \(job.settings.historyMode.title). One edit isolated. Peak RSS \(String(format: "%.1f", peakMiB)) MiB. Elapsed \(Int(Date().timeIntervalSince(start))) s.")
+        // Restore the one deliberately edited file to match its original.
+        try fm.removeItem(at:remote.appendingPathComponent(delta))
+        try fm.copyItem(at:local.appendingPathComponent(delta),to:remote.appendingPathComponent(delta))
+        try existingCopies(local,remote,paths:Array(expected.keys),bytes:count)
+    }
+    // Model a pre-existing backup from another app with preserved timestamps.
+    static func existingCopies(_ local: URL, _ remote: URL, paths: [String], bytes: Int64) throws {
+        let time = Date(timeIntervalSince1970: 1750000000)
+        for path in paths {
+            for side in [local, remote] {
+                try fm.setAttributes([.modificationDate:time], ofItemAtPath:side.appendingPathComponent(path).path)
+            }
+        }
+        let pair = Job(name:"Existing copies", local:local.path, remote:remote.path, isDrive:false,
+                       settings:SyncSettings(comparison:.fast))
+        var last: ScanStats?
+        let start = Date()
+        let fast = try SyncService.compare(pair, progress:{_,_,_ in}, cancelled:{false}, scanning:{
+            if let value = $0 { last = value }
+        })
+        try require(fast.fastMatches.count == paths.count && fast.changes.isEmpty && last?.read == 0 &&
+                    last?.bytes == 2 * bytes && last?.files == 2 * paths.count, "fast mirrored set")
+        report("PASS – Fast matched \(paths.count) existing pairs, \(2 * bytes) bytes across both folders, zero content bytes read in \(String(format: "%.2f", Date().timeIntervalSince(start))) s")
     }
     static func main() {
         do { try run() }

@@ -161,6 +161,7 @@ struct ModelTests {
         try check(unfiltered.changes.count == 5, "presets are opt-in")
         model.sheet = .settings
         var settings = SyncSettings(vaultMode: .full)
+        settings.comparison = .fast
         settings.exclusions = ["*.asd", "Backup/", "/Temp/**"]
         settings.keepRuns = 1
         try model.saveSettings(settings, for: job)

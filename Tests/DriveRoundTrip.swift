@@ -25,12 +25,12 @@ import Foundation
         let jobs = try JSONDecoder().decode([Job].self, from: JSONEncoder().encode(original))
         let a = jobs[0], b = jobs[1]
         var applying: (() -> Void)?
-        func session(_ job: Job) throws -> Session {
+        func session(_ job: Job, scanning: @escaping ScanCallback = { _ in }) throws -> Session {
             let local = try Disk(job.local, cancelled: { false })
             let remote = try GoogleDrive(folder: job.remote, transport: fake, access: { job.name })
             return Session(job, local, remote, { message, _, _ in
                 if message.hasPrefix("Applying") { applying?() }
-            }, { false })
+            }, { false }, scanning: scanning)
         }
         func preview(_ job: Job) throws -> Plan { try session(job).compare() }
         @discardableResult func sync(_ plan: Plan) throws -> URL {
@@ -305,6 +305,25 @@ import Foundation
         let resumed = try preview(filtered)
         try check(resumed.changes.map(\.path) == ["Blocked/track"] && resumed.changes.first?.action == .upload,
                   "Drive history retained through inaccessible subtree")
+        fake.noChecksum = true
+        var strict = filtered
+        strict.settings.comparison = .full
+        let startReads = fake.mediaRequests
+        var measured: ScanStats?
+        let strictPreview = try session(strict, scanning: { if let s = $0 { measured = s } }).compare()
+        let localBytes = strictPreview.local.values.reduce(Int64(0)) { $0 + $1.size }
+        try check((measured?.read ?? 0) > localBytes && measured?.read == measured?.toRead,
+                  "progress accounts for streamed Drive hashes")
+        let coldReads = fake.mediaRequests
+        try check(coldReads > startReads, "full refresh of missing server checksums")
+        let hit = try preview(filtered)
+        try check(hit.remote == strictPreview.remote && fake.mediaRequests == coldReads, "unchanged Drive version reused")
+        let changedID = fake.items.values.first { $0.title == "safe" }!.id
+        fake.items[changedID]!.version += 1
+        _ = try preview(filtered)
+        try check(fake.mediaRequests == coldReads + 1, "changed Drive version invalidates fallback")
+        fake.noChecksum = false
+        print("PASS – Drive missing-checksum fallback cache, full refresh and revision invalidation")
         fake.partial = true
         try fails({ _ = try session(filtered).compatibility() }, "incomplete")
         fake.partial = false

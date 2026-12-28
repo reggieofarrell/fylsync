@@ -256,6 +256,7 @@ struct PairDetail: View {
                     Text(job.name).font(.system(size: 26, weight: .bold)).lineLimit(1).help(job.name)
                     HStack(spacing: 6) {
                         Text(job.settings.summary(job))
+                        if job.comparisonMode != .cached { Text("·  " + job.comparisonMode.title) }
                         Text("·")
                         if let latest = model.latest {
                             Text("Last run \(latest.date.formatted(.relative(presentation: .named)))")
@@ -351,7 +352,7 @@ struct PairDetail: View {
         let drive = !left && job.isDrive
         let path = left ? job.local : model.endpointName(job)
         let title = left ? job.leftTitle : job.rightTitle
-        let count = left ? model.plan?.local.count : model.plan?.remote.count
+        let count = left ? model.plan?.leftCount : model.plan?.rightCount
         let tint: Color = left ? .iris : .inkBlue
         return HStack(spacing: 13) {
             Image(systemName: left ? "laptopcomputer" : drive ? "cloud" : "folder")
@@ -384,11 +385,14 @@ struct PairDetail: View {
         let login = job.isDrive && (!model.connected || model.needsReconnect)
         let interrupted = model.plan?.interrupted == true
         let partial = model.plan?.isPartial == true || model.completed?.partial == true
+        let metadata = model.plan?.fastMatches.isEmpty == false
         let title = model.completed?.title ?? (interrupted ? "Check the current files" : partial ? "No changes under these rules" :
+            metadata ? "No differences found in Fast mode" :
             ready ? "Tracked files match" : login ? "Google Drive sync paused" : "Ready to compare")
         let detail = model.completed?.details ?? (interrupted ? "Check for missing files before saving this comparison." :
             (model.plan?.issues.isEmpty == false) ? "Review the skipped paths above. Only compatible files participate in the comparison." :
             partial ? "Some differences are outside your current sync rules. Review Sync Settings before continuing." :
+            metadata ? "Some matches use size and modification time only. Choose Full content in Sync Settings to verify them." :
             save ? "Save this comparison to track edits and deletions next time." :
             ready ? "All tracked files match. No changes are needed." :
             login ? (job.driveAccountID == nil ? "Confirm the Google account for this folder pair." : "Reconnect the original Google account for this pair. Other accounts can’t be used in its place.") :
@@ -419,7 +423,9 @@ struct WorkProgress: View {
     var body: some View {
         VStack(spacing: 13) {
             Text(status.stopping ? "Stopping safely…" : status.operation).font(.headline)
-            if let stats = status.statistics, stats.total > 0 || stats.fileTotal > 0 {
+            if let scan = status.scan, let job = model.job {
+                ComparisonReadout(stats: scan, job: job)
+            } else if let stats = status.statistics, stats.total > 0 || stats.fileTotal > 0 {
                 TransferReadout(stats: stats)
             } else if status.total > 0 {
                 ProgressView(value: Double(max(0, min(status.completed, status.total))), total: Double(status.total))
@@ -427,10 +433,53 @@ struct WorkProgress: View {
             } else {
                 ProgressView().controlSize(.small)
             }
-            Text(status.detail).lineLimit(3).truncationMode(.middle).foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+            if status.scan == nil {
+                Text(status.detail).lineLimit(3).truncationMode(.middle).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
             Button("Cancel") { model.cancel() }.disabled(status.stopping)
-        }.frame(maxWidth: status.statistics == nil ? 420 : 580).padding()
+        }.frame(maxWidth: status.statistics == nil && status.scan == nil ? 420 : 580).padding()
+    }
+}
+
+struct ComparisonReadout: View {
+    let stats: ScanStats
+    let job: Job
+    var body: some View {
+        let speed = TransferStats(bytesPerSecond: stats.rate, remainingSeconds: stats.remaining)
+        let side = stats.side == .left ? job.leftTitle : job.rightTitle
+        VStack(spacing: 12) {
+            HStack {
+                Text(stats.verifying ? "Verifying folders" : job.comparisonMode.title).fontWeight(.medium)
+                Spacer()
+                Text("\(stats.files) files scanned · \(fileSize(stats.bytes))").monospacedDigit()
+            }
+            if stats.hashing {
+                ProgressView(value: Double(min(stats.read, stats.toRead)), total: Double(max(1, stats.toRead)))
+                    .tint(Color.inkBlue)
+                HStack {
+                    Text("Read \(fileSize(stats.read)) of \(fileSize(stats.toRead))")
+                    Spacer()
+                    Text(speed.rateLabel)
+                    Spacer()
+                    Text(stats.remaining == nil ? "Estimating…" : "\(speed.remainingLabel) left to hash")
+                }.monospacedDigit()
+            } else {
+                ProgressView().controlSize(.small)
+                Text("Scanning · \(Int(stats.filesPerSecond)) files/s").monospacedDigit()
+            }
+            HStack {
+                Text(side).fontWeight(.medium)
+                Text(finderPath(stats.file)).truncationMode(.middle).lineLimit(1).help(finderPath(stats.file))
+                Spacer(minLength: 0)
+            }
+            HStack {
+                if stats.toCheck > 0 { Text("\(stats.checked) of \(stats.toCheck) hashed") }
+                if stats.cached > 0 { Text("\(stats.cached) cached") }
+                if stats.matched > 0 { Text("\(stats.matched / 2) metadata matches") }
+            }.font(.callout).foregroundStyle(.secondary)
+        }
+        .padding(16).fylsyncPanel()
     }
 }
 

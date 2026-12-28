@@ -162,6 +162,12 @@ struct Change: Identifiable, Equatable {
         return job.settings.defaultConflictAction ?? .keepBoth
     }
 }
+// Fast agreements are metadata, never content digests or move candidates.
+struct FastMatch: Equatable, Codable {
+    let left: String
+    let right: String
+}
+
 struct Plan {
     let job: Job
     let changes: [Change]
@@ -169,6 +175,9 @@ struct Plan {
     let remote: [String: Stamp]
     let token: String
     let initial: Bool
+    var fastMatches: [String:FastMatch] = [:]
+    var leftCount: Int { local.count + fastMatches.count }
+    var rightCount: Int { remote.count + fastMatches.count }
     var interrupted: Bool = false
     var skipped: Set<String> = []
     var ignoredCount = 0
@@ -188,6 +197,17 @@ typealias Cancelled = () -> Bool
 // static func apply(_ plan: Plan, resolutions: [String: Resolution], progress: @escaping Report, cancelled: @escaping Cancelled) throws -> URL  // run recovery folder
 // total == 0 means indeterminate. No changes but initial == true: require Apply to establish baseline.
 // When conflict has missing side keepBoth restores surviving file. keepLocal/keepRemote propagate deletion if that side is absent.
+
+enum ComparisonMode: String, Codable, CaseIterable {
+    case fast, cached, full
+    var title: String {
+        switch self {
+        case .fast: return "Fast"
+        case .cached: return "Cached checksums"
+        case .full: return "Full content"
+        }
+    }
+}
 
 enum SyncMode: String, Codable, CaseIterable { case twoWay, mirror, update, custom }
 enum CustomRule: String, Codable, CaseIterable { case left, right, skip, ask }
@@ -238,6 +258,8 @@ enum FilterSyntax {
 }
 
 struct SyncSettings: Codable, Equatable {
+    var comparison: ComparisonMode?
+    var comparisonMode: ComparisonMode { comparison ?? .cached }
     var mode: SyncMode = .twoWay
     var reverse = false
     var exclusions: [String] = []
@@ -287,6 +309,9 @@ struct SyncSettings: Codable, Equatable {
     }
 }
 extension Job {
+    var comparisonMode: ComparisonMode {
+        isDrive && settings.comparisonMode == .fast ? .cached : settings.comparisonMode
+    }
     enum CodingKeys: String, CodingKey { case id, name, local, remote, isDrive, settings, driveAccountID, volumePins }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

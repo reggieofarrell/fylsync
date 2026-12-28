@@ -2,7 +2,7 @@ import SwiftUI
 
 struct PairSettingsView: View {
     enum Section: String, CaseIterable {
-        case rules = "Sync rules", exclusions = "Filters", vault = "Version vault"
+        case rules = "Sync rules", comparison = "Comparison", exclusions = "Filters", vault = "Version vault"
     }
     @ObservedObject var model: FylSyncModel
     let job: Job
@@ -56,6 +56,7 @@ struct PairSettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     switch section {
                     case .rules: rules
+                    case .comparison: comparison
                     case .exclusions: exclusions
                     case .vault: vault
                     }
@@ -78,6 +79,31 @@ struct PairSettingsView: View {
         .onChange(of: [runs, age, size, mode.rawValue, draft.vaultLocation?.path ?? ""]) {
             accepted = false
             issue = nil
+        }
+    }
+
+    private var comparison: some View {
+        let modes: [ComparisonMode] = job.isDrive ? [.cached, .full] : [.fast, .cached, .full]
+        return Group {
+            Text("Compare files").font(.headline)
+            Picker("Comparison method", selection: Binding(
+                get: { modes.contains(draft.comparisonMode) ? draft.comparisonMode : .cached },
+                set: { draft.comparison = $0 == .cached ? nil : $0 })) {
+                ForEach(modes, id: \.self) { Text($0.title).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            if !job.isDrive {
+                Label("Fast", systemImage: "bolt").font(.headline)
+                Text("Skip reading matching local files when their sizes and modification times agree. Check new differences and previously verified versions with checksums.")
+                Text("Different contents can share a size and timestamp. Use Full content to check those matches.")
+                    .foregroundStyle(Color.ochre)
+            }
+            Label("Cached checksums · Default", systemImage: "clock.arrow.circlepath").font(.headline)
+            Text("Read files once and reuse SHA-256 checksums while file identity, size and timestamps stay unchanged. The first comparison can take longer.")
+            Label("Full content", systemImage: "checkmark.shield").font(.headline)
+            Text("Read every included local file again and refresh the checksum cache. This takes the most time.")
+            if job.isDrive {
+                Text("Both methods use Google Drive’s SHA-256 when available. FylSync can download a file to calculate a missing checksum. Fast comparison requires two local folders.")
+            }
         }
     }
 

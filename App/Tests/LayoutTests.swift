@@ -158,6 +158,18 @@ struct LayoutTests {
         var local = DemoLibrary.jobs[1]
         local.settings.inclusions = ["/Sessions/Take 1.wav", "/Bounces/"]
         local.settings.exclusions = ["*.tmp", "/Scratch/"]
+        local.settings.comparison = .fast
+        _ = try capture(PairSettingsView(model:model, job:local, section:.comparison), "comparison-settings")
+        _ = try capture(PairSettingsView(model:model, job:job, section:.comparison), "comparison-drive")
+        let scanStats = ScanStats(side:.right, file:"Recordings/Live : Set/Session.wav", files:74635, bytes:1798348824576,
+                                  cached:42121, matched:6000, checked:11021, toCheck:26514, read:185992000000,
+                                  toRead:400000000000, rate:870900000, filesPerSecond:3100, remaining:246)
+        let progressModel = FylSyncModel(demo:true)
+        progressModel.select(DemoLibrary.jobs[1].id)
+        _ = try capture(ComparisonReadout(stats:scanStats, job:local).frame(width:580), "comparing")
+        let listing = WorkStatus(operation:"Comparing folders", detail:"Checking this Mac",
+                                 scan:ScanStats(file:"Recordings/Mix.wav", files:2500, bytes:42500000000, filesPerSecond:4200))
+        _ = try capture(WorkProgress(model:progressModel,status:listing).frame(width:700,height:360), "listing")
         _ = try capture(PairSettingsView(model:model, job:local, section:.exclusions), "local-filters")
         _ = try capture(PairSettingsView(model:model, job: custom, section:.vault), "retention")
         custom.settings.vaultMode = .off

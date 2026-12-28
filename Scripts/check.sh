@@ -14,6 +14,7 @@ SANITIZE=1 Engine/test.sh
 Scripts/test-local.sh
 Scripts/test-rules.sh
 Scripts/test-compatibility.sh
+Scripts/test-comparison.sh
 Tests/test-retention.sh
 Tests/test-restore.sh "$@"
 Scripts/test-volumes.sh

@@ -81,6 +81,7 @@ private struct Baseline: Codable {
     var remoteTokens: [String:String]? = nil
     // A skipped conflict from an interrupted run must survive saving other paths.
     var uncertain: [String]? = nil
+    var fast: [String:FastMatch]? = nil
 }
 private func loadBaseline(_ job: Job, storage: URL, left: String, right: String?) throws -> Baseline? {
     let url = storage.appendingPathComponent(job.id.uuidString + ".state.json")
@@ -283,17 +284,19 @@ enum SyncService {
         return try Session(checked, local, remote, progress, cancelled).compatibility()
     }
 
-    static func compare(_ job: Job, progress: @escaping Report, cancelled: @escaping Cancelled) throws -> Plan {
+    static func compare(_ job: Job, progress: @escaping Report, cancelled: @escaping Cancelled,
+                        scanning: @escaping ScanCallback = { _ in }) throws -> Plan {
         try exclusive(home) {
             let (local, remote) = try openPair(job, cancelled)
-            return try Session(job, local, remote, progress, cancelled).inspect().plan
+            return try Session(job, local, remote, progress, cancelled, scanning: scanning).inspect().plan
         }
     }
     static func apply(_ plan: Plan, resolutions: [String: Resolution], progress: @escaping Report, cancelled: @escaping Cancelled,
-                      statistics: @escaping (TransferStats) -> Void = { _ in }) throws -> URL {
+                      statistics: @escaping (TransferStats) -> Void = { _ in },
+                      scanning: @escaping ScanCallback = { _ in }) throws -> URL {
         try exclusive(home) {
             let (local, remote) = try openPair(plan.job, cancelled)
-            return try Session(plan.job, local, remote, progress, cancelled).execute(plan, resolutions, statistics: statistics)
+            return try Session(plan.job, local, remote, progress, cancelled, scanning: scanning).execute(plan, resolutions, statistics: statistics)
         }
     }
     private static func openPair(_ j: Job, _ cancelled: @escaping Cancelled) throws -> (Endpoint,Endpoint) {
@@ -318,13 +321,15 @@ struct Session {
     private let a: Endpoint
     private let b: Endpoint
     private let progress: Report
+    private let scanning: ScanCallback
     private let cancelled: Cancelled
     private let storage: URL
     private let exclusions: Exclusions
     private var pendingURL: URL { storage.appendingPathComponent(job.id.uuidString + ".pending.json") }
     private var stateURL: URL { storage.appendingPathComponent(job.id.uuidString + ".state.json") }
     init(_ j: Job, _ left: Endpoint, _ right: Endpoint, _ progress: @escaping Report, _ cancelled: @escaping Cancelled,
-         storage: URL = SyncService.home) {
+         storage: URL = SyncService.home, scanning: @escaping ScanCallback = { _ in }) {
+        self.scanning = scanning
         self.storage = storage
         let exclusions = Exclusions(j.settings)
         self.exclusions = exclusions
@@ -378,10 +383,12 @@ struct Session {
         var result: Result<[String:Stamp],Error>?
     }
 
+    private var parallelDriveScan: Bool { job.isDrive && a is Disk && b is GoogleDrive }
+
     private func scanPair(_ leftInfo: ScanInventory, _ rightInfo: ScanInventory, verifying: Bool) throws -> ([String:Stamp], [String:Stamp]) {
         let local = verifying ? "Verifying local files" : "Checking this Mac"
         let remote = verifying ? "Verifying the second folder" : "Checking the second folder"
-        guard job.isDrive, a is Disk, b is GoogleDrive, !leftInfo.metadataOnly else {
+        guard parallelDriveScan, let localDisk = a as? Disk, !leftInfo.metadataOnly else {
             return try (scan(a, local, leftInfo), scan(b, job.isDrive ? "Checking Google Drive" : remote, rightInfo))
         }
         try checkpoint()
@@ -389,9 +396,15 @@ struct Session {
         let task = LocalScan()
         let group = DispatchGroup()
         DispatchQueue.global(qos: .userInitiated).async(group: group) {
-            task.result = Result { try self.validatedScan(self.a, local, leftInfo, stopped: task.stopped) }
+            task.result = Result {
+                _ = try self.validatedScan(self.a, local, leftInfo, stopped: task.stopped)
+                var files = leftInfo.prepare(matched: [:])
+                try leftInfo.hashFiles(localDisk, into: &files, matched: [:],
+                                       stopped: { task.stopped() || self.cancelled() })
+                return files
+            }
         }
-        // All progress and Drive activity stays on the session's own queue.
+        // ScanMeter serializes simultaneous local and Drive reports.
         let right = Result { try scan(b, verifying ? "Verifying Google Drive" : "Checking Google Drive", rightInfo) }
         if case .failure = right { task.abort() }
         group.wait()
@@ -421,16 +434,70 @@ struct Session {
         }
         return files
     }
-    private func scanResults(history: [String:String], metadataOnly: Bool = false, verifying: Bool = false)
-        throws -> (left: [String:Stamp], right: [String:Stamp], report: CompatibilityReport, protected: ProtectedPaths) {
-        let a = ScanInventory(.left, metadataOnly: metadataOnly, progress: progress)
-        let b = ScanInventory(.right, metadataOnly: metadataOnly, progress: progress)
-        let (left, right) = try scanPair(a, b, verifying: verifying)
+    private func scanResults(history: [String:String], fastHistory: [String:FastMatch],
+                             force: Set<String> = [], metadataOnly: Bool = false, verifying: Bool = false)
+        throws -> (left: [String:Stamp], right: [String:Stamp], report: CompatibilityReport,
+                   protected: ProtectedPaths, matched: [String:FastMatch]) {
+        let l = ScanInventory(.left, metadataOnly: metadataOnly, progress: progress)
+        let r = ScanInventory(.right, metadataOnly: metadataOnly, progress: progress)
+        let meter = ScanMeter(verifying: verifying, report: scanning)
+        let useCache = !metadataOnly && job.comparisonMode != .full
+        let cache = useCache ? ChecksumCache.load(job.id, left: a.identity, right: b.identity, in: storage) : nil
+        if !metadataOnly {
+            l.meter = meter
+            r.meter = meter
+            l.cached = cache?.left ?? [:]
+            r.cached = cache?.right ?? [:]
+            for path in force { l.cached[path] = nil; r.cached[path] = nil }
+        }
+        defer { if !metadataOnly { scanning(nil) } }
+        var (left, right) = try scanPair(l, r, verifying: verifying)
         try checkpoint()
-        let report = CompatibilityReport(a, b, history: history)
+        var matched = [String:FastMatch]()
+        if !metadataOnly && !parallelDriveScan {
+            // A fast match must never suppress a verified difference or
+            // replace a previously verified history entry with an assumption.
+            if job.comparisonMode == .fast, a is Disk, b is Disk {
+                for (path, entry) in l.entries {
+                    guard let other = r.entries[path], entry.matches(other),
+                          history[path] == nil, !force.contains(path),
+                          l.cached[path] == nil, r.cached[path] == nil else { continue }
+                    let pair = FastMatch(left: entry.token, right: other.token)
+                    if let prior = fastHistory[path], prior != pair { continue }
+                    matched[path] = pair
+                }
+            }
+            if a is Disk { left = l.prepare(matched: matched) }
+            if b is Disk { right = r.prepare(matched: matched) }
+            if let disk = a as? Disk { try l.hashFiles(disk, into: &left, matched: matched, stopped: cancelled) }
+            if let disk = b as? Disk { try r.hashFiles(disk, into: &right, matched: matched, stopped: cancelled) }
+        }
+        try checkpoint()
+        if !metadataOnly {
+            try (a as? Disk)?.checkRoot()
+            try (b as? Disk)?.checkRoot()
+            meter.finish()
+            guard left.values.allSatisfy({ isHash($0.digest) }), right.values.allSatisfy({ isHash($0.digest) }) else {
+                throw FylSyncError("Invalid comparison checksum. Compare again.")
+            }
+        }
+        let report = CompatibilityReport(l, r, history: history, fastHistory: fastHistory)
         let protected = ProtectedPaths(report.issues)
         try checkpoint()
-        return (left.filter { !protected.contains($0.key) }, right.filter { !protected.contains($0.key) }, report, protected)
+        if !metadataOnly {
+            var updated = ChecksumCache(job: job.id, leftID: a.identity, rightID: b.identity)
+            if a is Disk { updated.left = left.filter { l.entries[$0.key]?.cacheable == true } }
+            if b is Disk { updated.right = right.filter { r.entries[$0.key]?.cacheable == true } }
+            if b is GoogleDrive { updated.right = right }
+            if updated != cache { updated.save(in: storage) }
+        }
+        try checkpoint()
+        return (left.filter { !protected.contains($0.key) }, right.filter { !protected.contains($0.key) },
+                report, protected, matched.filter { !protected.contains($0.key) })
+    }
+
+    private func fastHistory(_ base: Baseline?) -> [String:FastMatch] {
+        (base?.fast ?? [:]).filter { !exclusions.excludesSavedPath($0.key) }
     }
 
     private func history(_ base: Baseline?) -> [String:String] {
@@ -441,7 +508,7 @@ struct Session {
         try validatePair()
         let base = try baseline()
         _ = try pending(base)
-        return try scanResults(history: history(base), metadataOnly: true).report
+        return try scanResults(history: history(base), fastHistory: fastHistory(base), metadataOnly: true).report
     }
 
     private func validatePair() throws {
@@ -461,8 +528,22 @@ struct Session {
         let previous = history(base)
         let uncertain = Set(base?.uncertain ?? [])
         let stopped = try pending(base)
-        let (left, right, report, protected) = try scanResults(history: previous)
-        let old = previous.filter { !protected.contains($0.key) }
+        let quick = fastHistory(base)
+        let force = uncertain.union(stopped?.before.keys.map { $0 } ?? [])
+        let (left, right, report, protected, matched) = try scanResults(history: previous, fastHistory: quick, force: force)
+        var old = previous.filter { !protected.contains($0.key) }
+        // An unchanged side can identify the original content after a
+        // metadata-only agreement. If neither side is known, ask for review.
+        var unproven = Set<String>()
+        for (path, prior) in quick where matched[path] == nil && !protected.contains(path) {
+            let l = left[path], r = right[path]
+            if l?.digest == r?.digest { continue }
+            if job.comparisonMode == .fast, l?.token == prior.left, r?.token != prior.right {
+                old[path] = l?.digest
+            } else if job.comparisonMode == .fast, r?.token == prior.right, l?.token != prior.left {
+                old[path] = r?.digest
+            } else { unproven.insert(path) }
+        }
         try checkpoint()
         progress("Comparing file content",0,0)
         let all = Set(old.keys).union(left.keys).union(right.keys)
@@ -491,7 +572,7 @@ struct Session {
                 ignored += 1
                 continue
             }
-            action = uncertain.contains(path) ? .conflict : proposed
+            action = uncertain.contains(path) || unproven.contains(path) ? .conflict : proposed
             if let before = stopped?.before[path], before.unresolved ||
                before.local != left[path] || before.remote != right[path] {
                 // A writer may have reverted a previous partial write to the
@@ -501,7 +582,8 @@ struct Session {
             }
             changes.append(Change(path: path, action: action, local: left[path], remote: right[path]))
         }
-        changes = coalesceMoves(changes, baseline: old, left: left, right: right,
+        // Require a verified previous content hash for move detection.
+        changes = coalesceMoves(changes, baseline: old.filter { quick[$0.key] == nil }, left: left, right: right,
                                 driveTokens: base?.remoteTokens, isDrive: job.isDrive)
         let id = try sha256(encode([job.id.uuidString, a.identity, b.identity, base?.revision.uuidString ?? "first",
                                     stopped?.next.uuidString ?? "clean", sha256(encode(job.settings))]))
@@ -509,14 +591,16 @@ struct Session {
             guard left[p]?.digest == right[p]?.digest else { return false }
             return old[p] != left[p]?.digest || (job.isDrive && base?.remoteTokens?[p] != right[p]?.token)
         }
-        let initial = base == nil || (changes.isEmpty && (stopped != nil || refresh))
+        let newMatches = matched.contains { quick[$0.key] != $0.value }
+        let cleared = quick.keys.contains { !protected.contains($0) && matched[$0] == nil && left[$0] == nil && right[$0] == nil }
+        let initial = base == nil || (changes.isEmpty && (stopped != nil || refresh || newMatches || cleared))
         return Snapshots(base: base, plan: Plan(job: job, changes: changes, local: left, remote: right,
-                                               token: id, initial: initial, interrupted: stopped != nil,
+                                               token: id, initial: initial, fastMatches: matched, interrupted: stopped != nil,
                                                ignoredCount: ignored, issues: report.issues, driveName: (b as? GoogleDrive)?.projectTitle), stopped: stopped)
     }
     private func targets(_ plan: Plan, _ choices: [String:Resolution]) throws -> [Target] {
         var list: [Target] = []
-        var names = Set(plan.local.keys).union(plan.remote.keys)
+        var names = Set(plan.local.keys).union(plan.remote.keys).union(plan.fastMatches.keys)
         var taken = Set(names.map(foldName))
         let protected = ProtectedPaths(plan.issues)
         for change in plan.selectedChanges {
@@ -572,7 +656,7 @@ struct Session {
                  statistics: @escaping (TransferStats) -> Void = { _ in }) throws -> URL {
         let snap = try inspect(), plan = snap.plan
         guard preview.job == job, preview.driveName == plan.driveName, preview.token == plan.token, preview.local == plan.local, preview.remote == plan.remote,
-              preview.changes == plan.changes, preview.issues == plan.issues, preview.initial == plan.initial, preview.interrupted == plan.interrupted else {
+              preview.fastMatches == plan.fastMatches, preview.changes == plan.changes, preview.issues == plan.issues, preview.initial == plan.initial, preview.interrupted == plan.interrupted else {
             throw FylSyncError("Files or history changed after review. Compare again before syncing.")
         }
         guard preview.ignoredCount == plan.ignoredCount,
@@ -680,7 +764,8 @@ struct Session {
             if !steps.isEmpty {
                 // The network read phase may have been long. Revalidate before mutation.
                 let current = try inspect().plan
-                guard current.local == plan.local, current.remote == plan.remote, current.token == plan.token else {
+                guard current.local == plan.local, current.remote == plan.remote, current.fastMatches == plan.fastMatches,
+                      current.issues == plan.issues, current.token == plan.token else {
                     throw FylSyncError("A file changed while saving originals. Compare again.")
                 }
             }
@@ -835,8 +920,9 @@ struct Session {
                 })
                 cursor = end
             }
-            let (l, r, finalReport, protected) = try scanResults(history: history(snap.base), verifying: true)
-            guard finalReport.issues == plan.issues, affected.allSatisfy({ left[$0] == right[$0] }), l.mapValues(\.digest) == left, r.mapValues(\.digest) == right else {
+            let (l, r, finalReport, protected, matched) = try scanResults(history: history(snap.base),
+                fastHistory: fastHistory(snap.base), force: affected.union(before.keys), verifying: true)
+            guard matched == plan.fastMatches, finalReport.issues == plan.issues, affected.allSatisfy({ left[$0] == right[$0] }), l.mapValues(\.digest) == left, r.mapValues(\.digest) == right else {
                 throw FylSyncError("Final verification found a difference. Compare again before continuing.")
             }
             try checkpoint()
@@ -845,12 +931,14 @@ struct Session {
             // Never turn an unchecked, filtered or policy-skipped difference
             // into an agreement. Only advance paths proven equal on both sides.
             var files = snap.base?.files ?? [:]
+            var fast = snap.base?.fast ?? [:]
             var tokens = snap.base?.remoteTokens ?? [:]
             var uncertain = Set(snap.base?.uncertain ?? [])
-            let observed = Set(files.keys).union(left.keys).union(right.keys).union(before.keys).union(uncertain)
+            let observed = Set(files.keys).union(left.keys).union(right.keys).union(before.keys).union(uncertain).union(fast.keys).union(matched.keys)
             for path in observed {
                 let excluded = protected.contains(path) || exclusions.excludesSavedPath(path)
                 if !excluded, left[path] == right[path] {
+                    fast[path] = matched[path]
                     files[path] = left[path]
                     tokens[path] = r[path]?.token
                     uncertain.remove(path)
@@ -861,7 +949,7 @@ struct Session {
             }
             let newState = Baseline(job: job.id, left: a.identity, right: b.identity, files: files, revision: revision,
                                     remoteTokens: job.isDrive ? tokens : nil,
-                                    uncertain: uncertain.isEmpty ? nil : uncertain.sorted())
+                                    uncertain: uncertain.isEmpty ? nil : uncertain.sorted(), fast: fast.isEmpty ? nil : fast)
             let state = SignedState(body: newState, checksum: try sha256(encode(newState)))
             try SyncService.checkLocation(job)
             if mode == .protect { log.protectedOnly = true }

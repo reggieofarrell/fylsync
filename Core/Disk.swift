@@ -99,6 +99,24 @@ func safeRoot(_ path: String, allowVolume: Bool = false) throws -> String {
     return resolved
 }
 
+struct DiskEntry {
+    let token: String
+    let size: Int64
+    let modified: timespec
+    let cacheable: Bool
+
+    init(_ s: stat, started: Int) {
+        token = fileToken(s)
+        size = s.st_size
+        modified = s.st_mtimespec
+        // A coarse filesystem can hide another edit in the same clock tick.
+        cacheable = s.st_ctimespec.tv_nsec != 0 || s.st_ctimespec.tv_sec < started
+    }
+    func matches(_ other: DiskEntry) -> Bool {
+        size == other.size && modified.tv_sec == other.modified.tv_sec && modified.tv_nsec == other.modified.tv_nsec
+    }
+}
+
 final class Disk: Endpoint {
     var onChunk: ((Int64) -> Void)?
     var excludes: ((String, Bool) -> Bool)?
@@ -141,7 +159,7 @@ final class Disk: Endpoint {
         identity = "disk:\(vol ?? String(device)):\(info.st_ino):\(info.st_birthtimespec.tv_sec):\(info.st_birthtimespec.tv_nsec)"
         if allowVolume { try checkRoot() }
     }
-    private func checkRoot() throws {
+    func checkRoot() throws {
         let current = try Descriptor(open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY), path)
         guard try fileID(current.info()) == rootID else { throw FylSyncError("Folder changed or disconnected. Compare again.") }
     }
@@ -181,7 +199,7 @@ final class Disk: Endpoint {
 
     private func stamp(_ f: Descriptor, _ path: String, buffer: inout [UInt8], allowCancel: Bool = true,
                        on volume: dev_t? = nil, copyingTo output: Descriptor? = nil,
-                       stopped: () -> Bool = { false }) throws -> Stamp {
+                       stopped: () -> Bool = { false }, read: (Int) -> Void = { _ in }) throws -> Stamp {
         let s = try f.info()
         try checkItem(s, path, on: volume)
         var hash = SHA256(), offset: off_t = 0
@@ -199,6 +217,7 @@ final class Disk: Endpoint {
                 try output?.appendBytes(bytes)
             }
             offset += Int64(n)
+            read(n)
         }
         guard try fileToken(f.info()) == fileToken(s) else { throw FylSyncError("Changed while scanning \(finderPath(path)). Compare again.", itemOnly: true) }
         return Stamp(digest: hexDigest(hash.finalize()), size: s.st_size, token: fileToken(s))
@@ -207,7 +226,7 @@ final class Disk: Endpoint {
 
     func scan(stopped: () -> Bool, inventory: ScanInventory? = nil) throws -> [String:Stamp] {
         try checkRoot()
-        // Reuse at most 1 MiB per scan. Every byte is still read and hashed.
+        let started = Int(Date().timeIntervalSince1970)
         var scratch = [UInt8]()
         var result = [String:Stamp]()
         func descend(_ directory: Descriptor, _ prefix: String, _ depth: Int) throws {
@@ -249,7 +268,12 @@ final class Disk: Endpoint {
                         try descend(next, name + "/", depth + 1)
                     } else {
                         let file = try openFile(directory, component)
-                        if inventory?.metadataOnly != true {
+                        if let inventory, let meter = inventory.meter {
+                            let entry = DiskEntry(try file.info(), started: started)
+                            inventory.entries[name] = entry
+                            inventory.order.append(name)
+                            meter.found(name, side: inventory.side, size: entry.size)
+                        } else if inventory?.metadataOnly != true {
                             result[name] = try stamp(file, name, buffer: &scratch, stopped: stopped)
                         }
                     }
@@ -263,6 +287,19 @@ final class Disk: Endpoint {
         try checkRoot()
         return result
     }
+    // Reopen relative to the pinned root. Never associate a checksum with
+    // metadata from an earlier file that occupied the same path.
+    func checksum(_ path: String, entry: DiskEntry, buffer: inout [UInt8],
+                  stopped: () -> Bool, read: (Int) -> Void) throws -> Stamp {
+        let (dir, name) = try parent(path)
+        let file = try openFile(dir, name)
+        let value = try stamp(file, path, buffer: &buffer, stopped: stopped, read: read)
+        guard value.token == entry.token else {
+            throw FylSyncError("Changed while comparing \(finderPath(path)). Compare again.", itemOnly: true)
+        }
+        return value
+    }
+
     private func parent(_ path: String, create: Bool = false) throws -> (Descriptor, String) {
         try checkRoot()
         try validatePath(path)

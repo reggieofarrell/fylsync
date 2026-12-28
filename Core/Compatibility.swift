@@ -5,6 +5,10 @@ import Foundation
 final class ScanInventory {
     let side: ScanIssue.Side
     let metadataOnly: Bool
+    var meter: ScanMeter?
+    var cached = [String:Stamp]()
+    var entries = [String:DiskEntry]()
+    var order = [String]()
     private(set) var files = Set<String>()
     private(set) var directories = Set<String>()
     // An include rule can hide a file that blocks a matching descendant
@@ -82,7 +86,7 @@ struct CompatibilityReport {
         self.metadataOnly = metadataOnly
     }
 
-    init(_ left: ScanInventory, _ right: ScanInventory, history: [String:String]) {
+    init(_ left: ScanInventory, _ right: ScanInventory, history: [String:String], fastHistory: [String:FastMatch] = [:]) {
         // Include empty folders and ancestors from saved history. A file vs
         // directory conflict can otherwise look like several unrelated deletes.
         var issues = left.issues.union(right.issues)
@@ -104,7 +108,7 @@ struct CompatibilityReport {
             for folder in scan.directories { register(folder, directory: true) }
         }
         var parents = Set<String>()
-        for path in history.keys {
+        func registerHistory(_ path: String) {
             register(path, directory: false)
             var parent = path
             while let index = parent.lastIndex(of: "/") {
@@ -113,6 +117,8 @@ struct CompatibilityReport {
                 register(parent, directory: true)
             }
         }
+        history.keys.forEach(registerHistory)
+        fastHistory.keys.forEach(registerHistory)
         for scan in [left, right] {
             for path in scan.filteredFiles {
                 let key = comparisonKey(path)

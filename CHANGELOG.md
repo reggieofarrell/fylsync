@@ -2,6 +2,12 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.9.6 — 2026-12-28 (build 21)
+
+- Choose a comparison method for each pair in **Sync Settings → Comparison**. Cached checksums is the default. Fast lets two local folders match by size and modification time. Full content rereads local files and refreshes the cache.
+- Reuse SHA-256 checksums for unchanged files across comparisons and restarts. Keep metadata-only matches separate from verified checksums and recheck affected files when syncing.
+- Show the current folder and filename, file count, data size, checksum progress, speed and estimated hashing time remaining.
+
 ## 0.9.5 — 2026-12-28 (build 20)
 
 - Select a saved folder pair by clicking its name, icon or the space around it in the sidebar. Clicking the selected Google Drive pair again still refreshes its folder name.

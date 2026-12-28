@@ -134,11 +134,12 @@ extension Change {
 
 extension Plan {
     var selectedCount: Int { changes.count - skipped.count }
-    var canCommit: Bool { changes.isEmpty ? initial && (issues.isEmpty || !local.isEmpty || !remote.isEmpty) : selectedCount > 0 }
+    var canCommit: Bool { changes.isEmpty ? initial && (issues.isEmpty || leftCount > 0 || rightCount > 0) : selectedCount > 0 }
     var isPartial: Bool { !skipped.isEmpty || ignoredCount > 0 || !issues.isEmpty }
     var skippedSummary: String? { summary(includeIssues: true) }
     func summary(includeIssues: Bool) -> String? {
         var parts: [String] = []
+        if !fastMatches.isEmpty { parts.append("\(fastMatches.count) matched by size and modification time only") }
         if includeIssues && !issues.isEmpty { parts.append("\(issues.count) compatibility \(issues.count == 1 ? "issue" : "issues")") }
         if !skipped.isEmpty { parts.append("\(skipped.count) unchecked") }
         if ignoredCount > 0 { parts.append("\(ignoredCount) skipped by sync rules") }
@@ -266,13 +267,13 @@ struct ReviewCounts {
 
     func warning(_ plan: Plan) -> String? {
         var messages = [String]()
-        if plan.local.isEmpty { messages.append("The left folder has no tracked files.") }
-        if plan.remote.isEmpty { messages.append("The right folder has no tracked files.") }
+        if plan.leftCount == 0 { messages.append("The left folder has no tracked files.") }
+        if plan.rightCount == 0 { messages.append("The right folder has no tracked files.") }
         if plan.job.isDrive && deleteLeft > 0 {
             messages.append("A change in Google Drive permissions can look like a deletion. Confirm that the missing files were intentionally removed.")
         }
-        if deletes > 0 && (deletes >= 10 || deleteLeft > (max(plan.local.count, 1) - 1) / 4 ||
-                           deleteRight > (max(plan.remote.count, 1) - 1) / 4) {
+        if deletes > 0 && (deletes >= 10 || deleteLeft > (max(plan.leftCount, 1) - 1) / 4 ||
+                           deleteRight > (max(plan.rightCount, 1) - 1) / 4) {
             messages.append("This removes a large number or share of files. Check both locations before syncing.")
         }
         return messages.isEmpty ? nil : messages.joined(separator: " ")

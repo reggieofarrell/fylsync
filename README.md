@@ -1,4 +1,4 @@
-# FylSync • Mac preview 0.9.5
+# FylSync • Mac preview 0.9.6
 
 [Download for Mac](https://github.com/reggieofarrell/fylsync/releases/latest) · [Website](https://reggieofarrell.github.io/fylsync/) · [Privacy policy](https://reggieofarrell.github.io/fylsync/privacy.html) · [Terms of use](https://reggieofarrell.github.io/fylsync/terms.html)
 
@@ -69,6 +69,18 @@ Collect any linked media and check application, plug-in and library compatibilit
 
 **One person edits or syncs at a time.** Wait for the first Mac to finish before starting the second. Pause other sync tools that touch the same working folder. Agreements are tracked independently on each Mac. There is no distributed lock. When a Drive item disappears, FylSync checks its original ID before proposing local removal. Lost visibility, an unconfirmed deletion or an unreadable Trash record stops the comparison. The owner may have to restore sharing or restore the item from Trash. Older pairs without stored Drive IDs should save a matching comparison while both copies are intact. Do not enable GoodSync encryption or packing on a shared folder intended for ordinary files.
 
+## Choosing a comparison method
+
+Open **Sync Settings → Comparison** for a saved pair. Saving settings clears its preview. These settings apply separately on each Mac.
+
+- **Cached checksums** is the default for new and existing pairs. The first comparison reads the included local files. Later comparisons reuse SHA-256 checksums when the pair, folder, path, file identity, size, modification time and change time still match. A changed file is read again. On disks with coarse timestamps, an edit within the same clock tick may require another read.
+- **Fast** is available for two local folders. It can accept matching files by size and exact modification time without reading their contents. This is useful for large existing copies with preserved timestamps. New differences, one-sided files and paths with verified history still use checksums. FylSync reports how many matches relied on metadata alone. These matches can influence subsequent edit and deletion proposals. Two files can have different contents despite matching sizes and times. Use **Full content** to check for such differences before relying on an unfamiliar backup.
+- **Full content** bypasses saved checksums and rereads the contents of every included local file on each scan. It also refreshes the cache. For Drive, both available modes use the current SHA-256 supplied by Google. If Google omits it, FylSync can download the file for hashing. Cached mode can reuse that result for the same Drive item and version.
+
+The private cache lives in a per-pair `.checksums` file in `~/Library/Application Support/FylSync/`. It contains paths, file metadata and digests. A missing or damaged cache can be rebuilt independently of sync history. Compatibility Scan leaves it alone. Sync still verifies originals and written files. Review all proposed replacements and deletions.
+
+While FylSync lists files, the panel shows the current side and filename, files scanned, size of the files found and files per second. During hashing, it shows bytes read, bytes requiring checksums, average speed and estimated time left to hash. The estimate starts after data has been read. It covers known hashing work and can change as Drive returns more files.
+
 ## Check an existing folder pair
 
 Choose **Sync → Compatibility Scan…** or click the checklist beside Sync Settings. FylSync inspects both sides with your current filters and reports eligible file counts. Search by side, path or reason. The scan checks names, types and access without hashing file contents, downloading Drive media, creating a sync baseline or changing either folder. Starting a scan clears the current Compare preview, including unchecked rows and unsaved conflict choices. Run **Compare** again before syncing. Reading file contents can reveal additional problems.
@@ -116,7 +128,7 @@ Choose an action for different versions and, separately, whether to restore or d
 
 ## What happens to changes in Two-way mode
 
-- An unchanged file transfers no content between endpoints when the checksum is available. Local files are hashed on each scan. Drive files can require a download for hashing.
+- An unchanged file transfers no content between endpoints when the checksum is available. The selected comparison method determines which files FylSync reads.
 - A change on one side copies to the other. A one-sided deletion after an agreed version will propose removing the other copy. With protection enabled, FylSync saves the previous contents when it deletes a file. Drive removals use Trash and can require the owner.
 - If two versions differ from the last agreement, **Keep both** saves the right version as a sibling on both sides. The left version keeps the original filename. When one side was deleted and the other edited, this choice restores the surviving file. Choosing a missing side instead propagates its deletion.
 - A unique, unchanged file can appear as a move or rename after the first agreed version. FylSync checks the content hash on both sides and the recorded Drive file ID where applicable. It renames on disk or updates Drive metadata, keeping the same Drive ID. Duplicate content, edits or uncertain identity can leave separate creation and deletion rows or require review. FylSync installs new files before replacing existing files and processes deletions last. Empty folders are not copied or removed.
@@ -125,7 +137,7 @@ Choose an action for different versions and, separately, whether to restore or d
 
 ## Large files and interrupted transfers
 
-FylSync hashes local files while listing Google Drive, then waits for both checks to finish. FylSync reuses network connections within each Google Drive operation. Up to four files can download together into recovery, and FylSync can upload or install up to four independent new files at once. Folder creation on Drive, moves, replacements, conflict decisions and deletions remain ordered. A failure stops new work and can leave some files already transferred. Review both sides again before retrying.
+FylSync checks local files while listing Google Drive, then waits for both checks to finish. FylSync reuses network connections within each Google Drive operation. Up to four files can download together into recovery, and FylSync can upload or install up to four independent new files at once. Folder creation on Drive, moves, replacements, conflict decisions and deletions remain ordered. A failure stops new work and can leave some files already transferred. Review both sides again before retrying.
 
 FylSync streams large files in pieces. Leave room for the destination files, staged data, recovery copies and the transfer cache. Even with the vault off, a first sync may temporarily stage the entire project. Full history retains those copies.
 
@@ -179,7 +191,7 @@ One run is not an atomic transaction across all files. There is no automatic bat
 
 ## Source and tests
 
-Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.5`. The update checker requires a stable release with a matching versioned DMG.
+Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.6`. The update checker requires a stable release with a matching versioned DMG.
 
 Run `FYLSYNC_TEST_KEYCHAIN=1 Tests/drive-roundtrip.sh` to also exercise migration and removal with disposable credentials in a randomly named Keychain service. Regular tests skip this step.
 
