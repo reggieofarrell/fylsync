@@ -2,6 +2,10 @@
 
 The build numbers distinguish previews packaged on the same day. Entries for builds 1–6 were reconstructed from the archived source packages.
 
+## 0.9.5 — 2026-12-28 (build 20)
+
+- Select a saved folder pair by clicking its name, icon or the space around it in the sidebar. Clicking the selected Google Drive pair again still refreshes its folder name.
+
 ## 0.9.4 — 2026-12-25 (build 19)
 
 - Support Finder slashes, literal backslashes and long Unicode names in comparisons, transfers, filter selections and restores. Preserve the original filename on disk.

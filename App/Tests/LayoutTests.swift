@@ -5,9 +5,89 @@ import SwiftUI
 // Render the real SwiftUI views offscreen. No saved pairs or account are opened.
 @main @MainActor
 struct LayoutTests {
+    #if FYLSYNC_TESTS
+    // Opt in on a Mac with a desktop. AppKit needs an active window to test clicks.
+    // FYLSYNC_SIDEBAR_CLICKS=1 App/Tests/test-layout.sh
+    static func testSidebar() throws {
+        precondition(SyncService.home.deletingLastPathComponent().lastPathComponent.hasPrefix("FylSync-layout-"))
+        let saved = FylSyncModel(demo: false)
+        for (index, var pair) in DemoLibrary.jobs.enumerated() {
+            if pair.isDrive {
+                pair.remote = "folder-\(index)"
+                pair.driveAccountID = FylSyncModel.fixture.id
+            }
+            saved.addOrRename(pair)
+        }
+        let model = FylSyncModel(demo: false)
+        model.simulateFolders { id, _ in DriveChoice(id: id, name: "Original") }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1140, height: 752),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: FylSyncWindow(model: model))
+        window.contentView = host
+        window.alphaValue = 0.01
+        window.makeKeyAndOrderFront(nil)
+        func settle() {
+            let until = Date(timeIntervalSinceNow: 0.1)
+            repeat {
+                if let event = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.01),
+                                               inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+            } while Date() < until
+            host.layoutSubtreeIfNeeded()
+        }
+        settle()
+        for _ in 0..<15 where !window.isKeyWindow { settle() }
+        func table(in view: NSView) -> NSTableView? {
+            if let list = view as? NSTableView, list.numberOfRows == model.jobs.count { return list }
+            for child in view.subviews {
+                if let list = table(in: child) { return list }
+            }
+            return nil
+        }
+        guard let list = table(in: host) else { throw FylSyncError("Missing sidebar list") }
+        guard window.isKeyWindow else { throw FylSyncError("Sidebar test requires an active window") }
+        func click(_ row: Int, x: CGFloat, dy: CGFloat = 0) throws {
+            let frame = list.rect(ofRow: row)
+            let point = list.convert(NSPoint(x: frame.minX + x, y: frame.midY + dy), to: nil)
+            func mouse(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            }
+            let down = mouse(.leftMouseDown)
+            NSApp.postEvent(mouse(.leftMouseUp), atStart: true)
+            window.sendEvent(down)
+            settle()
+            for _ in 0..<10 where model.checkingFolder { settle() }
+            guard list.selectedRow == row, model.selected == model.jobs[row].id else {
+                throw FylSyncError("Sidebar click missed row \(row) at x=\(x), dy=\(dy)")
+            }
+        }
+        for x in [CGFloat(65), 25, 170] { // name, icon, trailing space
+            try click(1, x:x)
+            try click(2, x:x)
+        }
+        try click(1, x:65, dy:-16)
+        try click(0, x:65, dy:16)
+        guard model.driveTitle == "Original" else { throw FylSyncError("Drive name not loaded on selection") }
+        model.simulateFolders { id, _ in DriveChoice(id: id, name: "Renamed") }
+        try click(0, x:65)
+        guard model.driveTitle == "Renamed" else { throw FylSyncError("Drive name not refreshed on reselect") }
+        print("PASS – nine sidebar clicks across saved local and Drive pairs, including reselect")
+    }
+    #endif
+
     static func main() throws {
         let app = NSApplication.shared
         app.appearance = NSAppearance(named: .aqua)
+        #if FYLSYNC_TESTS
+        if ProcessInfo.processInfo.environment["FYLSYNC_SIDEBAR_CLICKS"] == "1" {
+            app.setActivationPolicy(.accessory)
+            app.finishLaunching()
+            app.activate(ignoringOtherApps: true)
+            try testSidebar()
+        }
+        #endif
         let model = FylSyncModel(demo: true)
         let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["FYLSYNC_LAYOUT_DIR"]!)
         func capture<V: View>(_ view: V, _ name: String) throws -> Data {

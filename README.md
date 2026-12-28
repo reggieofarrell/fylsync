@@ -1,4 +1,4 @@
-# FylSync • Mac preview 0.9.4
+# FylSync • Mac preview 0.9.5
 
 [Download for Mac](https://github.com/reggieofarrell/fylsync/releases/latest) · [Website](https://reggieofarrell.github.io/fylsync/) · [Privacy policy](https://reggieofarrell.github.io/fylsync/privacy.html) · [Terms of use](https://reggieofarrell.github.io/fylsync/terms.html)
 
@@ -179,7 +179,7 @@ One run is not an atomic transaction across all files. There is no automatic bat
 
 ## Source and tests
 
-Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.4`. The update checker requires a stable release with a matching versioned DMG.
+Run `Scripts/release.sh` in a Git checkout to prepare a disk image, source archive and SHA256SUMS from the committed tree. Run the large checks first. Publish the three files together in a GitHub release tagged with the matching version, such as `v0.9.5`. The update checker requires a stable release with a matching versioned DMG.
 
 Run `FYLSYNC_TEST_KEYCHAIN=1 Tests/drive-roundtrip.sh` to also exercise migration and removal with disposable credentials in a randomly named Keychain service. Regular tests skip this step.
 

@@ -108,7 +108,7 @@ struct FylSyncApp: App {
 }
 
 #endif
-private struct FylSyncWindow: View {
+struct FylSyncWindow: View {
     @ObservedObject var model: FylSyncModel
     var body: some View {
         NavigationSplitView {
@@ -217,11 +217,10 @@ private struct FylSyncWindow: View {
                         .font(.system(size: 13, weight: item.id == model.selected ? .medium : .regular))
                         .lineLimit(1).frame(height: 29).tag(item.id)
                         .help(item.name)
-                        .simultaneousGesture(TapGesture().onEnded {
-                            if item.isDrive && item.id == model.selected && model.idle && !model.checkingFolder {
-                                model.refreshFolder()
-                            }
-                        })
+                        // Let List handle selection. Only a repeat click on the
+                        // current Drive pair needs an extra gesture to refresh it.
+                        .simultaneousGesture(TapGesture().onEnded { model.select(item.id) },
+                                             isEnabled: item.isDrive && item.id == model.selected)
                 }
             }
             .listStyle(.sidebar).disabled(model.busy)
